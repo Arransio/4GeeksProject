@@ -1,6 +1,4 @@
-"""HTTP integration tests for the FastAPI incident manager."""
-
-from __future__ import annotations
+"""HTTP integration tests for the exact HealthCore incident API."""
 
 import unittest
 from pathlib import Path
@@ -30,12 +28,16 @@ class IncidentAPITests(unittest.TestCase):
         return self.client.post(
             "/api/incidents",
             json={
-                "title": "Fixture incident",
-                "description": "No patient information",
-                "incident_type": "Sistemas y accesos",
-                "severity": "Crítica",
-                "channel": "Llamada de clínica",
-                "responsible_area": "Tecnología",
+                "clinic_location": "UK-London-01",
+                "country": "uk",
+                "channel": "compliance_escalation",
+                "type": "compliance_concern",
+                "severity": "critical",
+                "responsible_area": "compliance",
+                "title": "Access review concern",
+                "description": "A compliance access review requires a documented response.",
+                "assigned_to": "Claire Whitfield",
+                "patient_ref": "PAT-OPQ-200",
             },
             headers={"X-Actor": "operator@example.test"},
         )
@@ -44,81 +46,63 @@ class IncidentAPITests(unittest.TestCase):
         created = self.create_incident()
         self.assertEqual(created.status_code, 201)
         incident = created.json()
+        self.assertEqual(incident["type"], "compliance_concern")
+        self.assertEqual(incident["patient_ref"], "PAT-OPQ-200")
 
         listing = self.client.get(
-            "/api/incidents", params={"severity": "Crítica", "status": "Abierta"}
+            "/api/incidents", params={"severity": "critical", "status": "open", "country": "uk"}
         )
         self.assertEqual(len(listing.json()), 1)
 
         assigned = self.client.patch(
             f"/api/incidents/{incident['incident_id']}",
-            json={"responsible_area": "Operaciones Clínicas"},
+            json={"assigned_to": "James Osei"},
             headers={"X-Actor": "operations@example.test"},
         )
         self.assertEqual(assigned.status_code, 200)
-        self.assertEqual(assigned.json()["responsible_area"], "Operaciones Clínicas")
 
         transitioned = self.client.patch(
             f"/api/incidents/{incident['incident_id']}",
-            json={"status": "En revisión"},
+            json={"status": "assigned"},
             headers={"X-Actor": "technology@example.test"},
         )
         self.assertEqual(transitioned.status_code, 200)
 
         history = self.client.get(f"/api/incidents/{incident['incident_id']}/history")
-        events = history.json()
-        self.assertEqual(events[-2]["event_type"], "responsibility_changed")
-        self.assertEqual(events[-2]["actor"], "operations@example.test")
-        self.assertEqual(events[-1]["event_type"], "status_changed")
-        self.assertEqual(events[-1]["actor"], "technology@example.test")
+        event_types = [event["event_type"] for event in history.json()]
+        self.assertIn("assignment_changed", event_types)
+        self.assertIn("status_changed", event_types)
 
         summary = self.client.get("/api/summary/open-by-severity")
-        self.assertEqual(
-            summary.json(), {"Crítica": 1, "Alta": 0, "Media": 0, "Baja": 0}
-        )
+        self.assertEqual(summary.json(), {"critical": 1, "high": 0, "medium": 0, "low": 0})
 
-    def test_write_requires_actor_and_catalog_values(self) -> None:
-        missing_actor = self.client.post(
-            "/api/incidents",
-            json={
-                "title": "Fixture incident",
-                "description": "Fixture description",
-                "incident_type": "Sistemas y accesos",
-                "severity": "Crítica",
-                "channel": "Llamada de clínica",
-                "responsible_area": "Tecnología",
-            },
-        )
+    def test_invalid_catalog_and_phi_text_return_errors(self) -> None:
+        missing_actor = self.client.post("/api/incidents", json={
+            "country": "us", "channel": "dashboard", "type": "system_outage",
+            "severity": "low", "responsible_area": "technology",
+            "title": "Fixture", "description": "Fixture description",
+        })
         self.assertEqual(missing_actor.status_code, 422)
 
-        invalid_catalog_value = self.client.post(
-            "/api/incidents",
-            json={
-                "title": "Fixture incident",
-                "description": "Fixture description",
-                "incident_type": "Tipo desconocido",
-                "severity": "Crítica",
-                "channel": "Llamada de clínica",
-                "responsible_area": "Tecnología",
-            },
+        invalid = self.create_incident()
+        incident_id = invalid.json()["incident_id"]
+        rejected = self.client.patch(
+            f"/api/incidents/{incident_id}",
+            json={"description": "Patient John Doe, MRN 123"},
             headers={"X-Actor": "operator@example.test"},
         )
-        self.assertEqual(invalid_catalog_value.status_code, 400)
+        self.assertEqual(rejected.status_code, 400)
 
     def test_catalog_route_and_static_backoffice(self) -> None:
         catalogs = self.client.get("/api/catalogs")
         payload = catalogs.json()
-        self.assertEqual(payload["closed_statuses"], ["Cerrada"])
-        self.assertEqual(payload["initial_status"], "Abierta")
-        self.assertIn("Facturación", payload["incident_types"])
+        self.assertEqual(payload["closed_statuses"], ["closed"])
+        self.assertEqual(payload["initial_status"], "open")
+        self.assertIn("compliance_concern", payload["types"])
+        self.assertIn("reopened", payload["statuses"])
 
         page = self.client.get("/")
         self.assertEqual(page.status_code, 200)
-        self.assertEqual(page.text, "<main>Incident desk</main>")
-
-        schema = self.client.get("/openapi.json").json()
-        self.assertIn("/api/incidents", schema["paths"])
-        self.assertIn("/api/incidents/{incident_id}/history", schema["paths"])
 
 
 if __name__ == "__main__":

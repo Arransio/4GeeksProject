@@ -106,7 +106,7 @@ async function loadIncidents() {
     incidentRows.innerHTML = incidents.map((incident) => `
       <tr>
         <td><a class="incident-link" href="#${encodeURIComponent(incident.incident_id)}" data-open="${escapeHtml(incident.incident_id)}"><strong>${escapeHtml(incident.title)}</strong><span>${escapeHtml(incident.incident_id)} · ${escapeHtml(incident.channel)}</span></a></td>
-        <td>${escapeHtml(incident.incident_type)}</td>
+        <td>${escapeHtml(incident.type)}</td>
         <td><span class="pill ${severityTone(incident.severity)}">${escapeHtml(incident.severity)}</span></td>
         <td>${escapeHtml(incident.responsible_area)}</td>
         <td><span class="pill">${escapeHtml(incident.status)}</span></td>
@@ -150,18 +150,22 @@ function openDialog(incident = null) {
   document.querySelector("#dialog-title").textContent = isEditing ? "Editar incidencia" : "Nueva incidencia";
   const submitButton = form.querySelector("[type=submit]");
   submitButton.textContent = isEditing ? "Guardar cambios" : "Registrar incidencia";
-  for (const fieldName of ["incident_type", "severity", "channel", "responsible_area"]) {
+  for (const fieldName of ["type", "severity", "channel", "responsible_area", "country"]) {
     const choices = {
-      incident_type: catalogs.incident_types,
+      type: catalogs.types,
       severity: catalogs.severities,
       channel: catalogs.channels,
       responsible_area: catalogs.areas,
+      country: ["us", "uk"],
     }[fieldName];
     setOptions(form.elements[fieldName], choices);
   }
   form.elements.title.value = incident?.title || "";
   form.elements.description.value = incident?.description || "";
-  for (const fieldName of ["incident_type", "severity", "channel", "responsible_area"]) {
+  form.elements.clinic_location.value = incident?.clinic_location || "";
+  form.elements.assigned_to.value = incident?.assigned_to || "";
+  form.elements.patient_ref.value = incident?.patient_ref || "";
+  for (const fieldName of ["type", "severity", "channel", "responsible_area", "country"]) {
     form.elements[fieldName].value = incident?.[fieldName] || "";
     form.elements[fieldName].disabled = isEditing && fieldName === "responsible_area";
   }
@@ -176,9 +180,10 @@ function closeDialog() {
 }
 
 function eventLabel(event) {
-  if (event.event_type === "created") return "Incidencia registrada";
-  if (event.event_type === "status_changed") return "Cambio de estado";
-  if (event.event_type === "responsibility_changed") return "Cambio de área responsable";
+  if (event.event_type === "created") return "Incident registered";
+  if (event.event_type === "status_changed") return "Status changed";
+  if (event.event_type === "responsibility_changed") return "Responsible area changed";
+  if (event.event_type === "assignment_changed") return "Assignee changed";
   return `Actualización: ${event.field_name || "campo"}`;
 }
 
@@ -191,26 +196,31 @@ async function openIncident(incidentId) {
     const body = document.querySelector("#detail-body");
     const transitions = catalogs.transitions[incident.status] || [];
     body.innerHTML = `
-      <p class="detail-id">${escapeHtml(incident.incident_id)} · Creada ${escapeHtml(formatDate(incident.created_at))}</p>
+      <p class="detail-id">${escapeHtml(incident.incident_id)} · Created ${escapeHtml(formatDate(incident.created_at))}</p>
       <section class="detail-section">
         <h3>${escapeHtml(incident.title)}</h3>
         <p class="detail-description">${escapeHtml(incident.description)}</p>
         <dl class="detail-grid">
-          <div><dt>Tipo</dt><dd>${escapeHtml(incident.incident_type)}</dd></div>
-          <div><dt>Severidad</dt><dd><span class="pill ${severityTone(incident.severity)}">${escapeHtml(incident.severity)}</span></dd></div>
-          <div><dt>Canal</dt><dd>${escapeHtml(incident.channel)}</dd></div>
-          <div><dt>Última actualización</dt><dd>${escapeHtml(formatDate(incident.updated_at))}</dd></div>
+          <div><dt>Clinic location</dt><dd>${escapeHtml(incident.clinic_location || "Network-wide")}</dd></div>
+          <div><dt>Country</dt><dd>${escapeHtml(incident.country)}</dd></div>
+          <div><dt>Type</dt><dd>${escapeHtml(incident.type)}</dd></div>
+          <div><dt>Severity</dt><dd><span class="pill ${severityTone(incident.severity)}">${escapeHtml(incident.severity)}</span></dd></div>
+          <div><dt>Channel</dt><dd>${escapeHtml(incident.channel)}</dd></div>
+          <div><dt>Responsible area</dt><dd>${escapeHtml(incident.responsible_area)}</dd></div>
+          <div><dt>Assigned to</dt><dd>${escapeHtml(incident.assigned_to || "Unassigned")}</dd></div>
+          <div><dt>Patient reference</dt><dd>${escapeHtml(incident.patient_ref || "-")}</dd></div>
+          <div><dt>Updated</dt><dd>${escapeHtml(formatDate(incident.updated_at))}</dd></div>
         </dl>
       </section>
       <section class="detail-section">
         <div class="detail-controls">
-          <label>Área responsable<select id="assign-area"></select></label>
-          <label>Estado<select id="transition-status"></select></label>
-          <button class="primary-button" type="button" id="save-workflow">Guardar cambios operativos</button>
+          <label>Responsible area<select id="assign-area"></select></label>
+          <label>Status<select id="transition-status"></select></label>
+          <button class="primary-button" type="button" id="save-workflow">Save operational changes</button>
         </div>
       </section>
       <section class="detail-section">
-        <div class="section-heading"><h3>Historial de actividad</h3><button class="text-button" type="button" id="edit-incident">Editar</button></div>
+        <div class="section-heading"><h3>Audit history</h3><button class="text-button" type="button" id="edit-incident">Edit</button></div>
         <ol class="timeline">${history.slice().reverse().map((event) => `
           <li><strong>${escapeHtml(eventLabel(event))}</strong>
             <span>${escapeHtml(event.actor)} · ${escapeHtml(formatDate(event.occurred_at))}</span>
@@ -259,53 +269,46 @@ function closeDetail() {
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   const data = Object.fromEntries(new FormData(form).entries());
-  if (currentIncident) delete data.responsible_area;
+  const editing = Boolean(currentIncident);
+  const incidentId = currentIncident ? currentIncident.incident_id : null;
+  if (editing) {
+    delete data.responsible_area;
+  }
   try {
-    const path = currentIncident
-      ? `/api/incidents/${encodeURIComponent(currentIncident.incident_id)}`
-      : "/api/incidents";
-    await request(path, {
-      method: currentIncident ? "PATCH" : "POST",
-      body: JSON.stringify(data),
-    });
+    if (editing) {
+      const assignedTo = data.assigned_to || null;
+      delete data.assigned_to;
+      await request(`/api/incidents/${encodeURIComponent(incidentId)}`, {
+        method: "PATCH", body: JSON.stringify(data),
+      });
+      if (assignedTo !== (currentIncident.assigned_to || null)) {
+        await request(`/api/incidents/${encodeURIComponent(incidentId)}`, {
+          method: "PATCH", body: JSON.stringify({assigned_to: assignedTo}),
+        });
+      }
+    } else {
+      await request("/api/incidents", {
+        method: "POST", body: JSON.stringify(data),
+      });
+    }
     closeDialog();
-    showNotice(currentIncident ? "Incidencia actualizada." : "Incidencia registrada.");
+    showNotice(editing ? "Incident updated." : "Incident registered.");
     await refreshDashboard();
-    if (currentIncident) await openIncident(currentIncident.incident_id);
+    if (editing) await openIncident(incidentId);
   } catch (error) {
     showNotice(error.message, true);
-  }
-});
-
-document.querySelector("#new-incident-button").addEventListener("click", () => openDialog());
-document.querySelector("#close-dialog").addEventListener("click", closeDialog);
-document.querySelector("#cancel-dialog").addEventListener("click", closeDialog);
-modal.addEventListener("click", (event) => { if (event.target === modal) closeDialog(); });
-document.querySelector("#close-detail").addEventListener("click", closeDetail);
-panelScrim.addEventListener("click", closeDetail);
-document.querySelector("#refresh-button").addEventListener("click", refreshDashboard);
-document.querySelector("#clear-filters").addEventListener("click", () => {
-  document.querySelectorAll(".filters select").forEach((select) => { select.value = ""; });
-  loadIncidents();
-});
-document.querySelectorAll(".filters select").forEach((select) => select.addEventListener("change", loadIncidents));
-document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") {
-    closeDialog();
-    closeDetail();
   }
 });
 
 async function initialize() {
   try {
     catalogs = await request("/api/catalogs");
-    setOptions(document.querySelector("#filter-status"), catalogs.statuses, "Todos");
-    setOptions(document.querySelector("#filter-severity"), catalogs.severities, "Todas");
-    setOptions(document.querySelector("#filter-area"), catalogs.areas, "Todas");
+    setOptions(document.querySelector("#filter-status"), catalogs.statuses, "All statuses");
+    setOptions(document.querySelector("#filter-severity"), catalogs.severities, "All severities");
+    setOptions(document.querySelector("#filter-area"), catalogs.areas, "All areas");
     await refreshDashboard();
   } catch (error) {
-    showNotice(`No se pudo cargar la configuracion de catalogos: ${error.message}`, true);
-    incidentRows.innerHTML = `<tr><td class="empty-state" colspan="7">El servicio requiere catalogos aprobados antes de operar.</td></tr>`;
+    showNotice(`Unable to load catalogs: ${error.message}`, true);
   }
 }
 

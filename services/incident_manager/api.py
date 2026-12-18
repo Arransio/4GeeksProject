@@ -20,19 +20,23 @@ from services.incident_manager.service import (
 
 
 class CreateIncidentRequest(BaseModel):
+    clinic_location: Optional[str] = None
+    country: str
+    channel: str
+    type: str
+    severity: str
+    responsible_area: str
     title: str
     description: str
-    incident_type: str
-    severity: str
-    channel: str
-    responsible_area: str
+    assigned_to: Optional[str] = None
+    patient_ref: Optional[str] = None
 
 
 def load_catalogs(path: str | Path) -> IncidentCatalogs:
     """Load approved domain catalogs from an operator-provided JSON file."""
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     catalogs = IncidentCatalogs(
-        incident_types=tuple(raw["incident_types"]),
+        types=tuple(raw["types"]),
         severities=tuple(raw["severities"]),
         channels=tuple(raw["channels"]),
         areas=tuple(raw["areas"]),
@@ -86,9 +90,19 @@ def create_app(
         status: Optional[str] = Query(default=None),
         severity: Optional[str] = Query(default=None),
         responsible_area: Optional[str] = Query(default=None),
+        country: Optional[str] = Query(default=None),
+        type: Optional[str] = Query(default=None),
+        channel: Optional[str] = Query(default=None),
+        clinic_location: Optional[str] = Query(default=None),
     ) -> list:
         return service.list_incidents(
-            status=status, severity=severity, responsible_area=responsible_area
+            status=status,
+            severity=severity,
+            responsible_area=responsible_area,
+            country=country,
+            type=type,
+            channel=channel,
+            clinic_location=clinic_location,
         )
 
     @app.post("/api/incidents", status_code=201)
@@ -96,12 +110,16 @@ def create_app(
         payload: CreateIncidentRequest, x_actor: str = Header(...)
     ) -> Dict[str, str]:
         return service.create_incident(
+            clinic_location=payload.clinic_location,
+            country=payload.country,
+            channel=payload.channel,
+            type=payload.type,
+            severity=payload.severity,
+            responsible_area=payload.responsible_area,
             title=payload.title,
             description=payload.description,
-            incident_type=payload.incident_type,
-            severity=payload.severity,
-            channel=payload.channel,
-            responsible_area=payload.responsible_area,
+            assigned_to=payload.assigned_to,
+            patient_ref=payload.patient_ref,
             actor=_actor(x_actor),
         )
 
@@ -132,6 +150,14 @@ def create_app(
             return service.assign_incident(
                 incident_id,
                 responsible_area=payload["responsible_area"],
+                actor=actor,
+            )
+        if "assigned_to" in payload:
+            if set(payload) != {"assigned_to"}:
+                raise InvalidIncident("Change assignment separately from other fields")
+            return service.assign_person(
+                incident_id,
+                assigned_to=payload["assigned_to"],
                 actor=actor,
             )
         return service.update_incident(incident_id, actor=actor, **payload)

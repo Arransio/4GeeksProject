@@ -17,6 +17,7 @@ def main() -> None:
     host = os.environ.get("INCIDENT_HOST", "127.0.0.1")
     port = int(os.environ.get("INCIDENT_PORT", "8000"))
     service = IncidentService(database_path, load_catalogs(catalogs_path))
+    service.seed_incidents()
     app = create_app(service)
     try:
         uvicorn.run(app, host=host, port=port)

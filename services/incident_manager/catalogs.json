@@ -1,50 +1,51 @@
 {
-  "incident_types": [
-    "Disponibilidad de clínica/sede",
-    "Sistemas y accesos",
-    "Equipamiento",
-    "Proceso operativo",
-    "Privacidad/cumplimiento",
-    "Facturación",
-    "Experiencia del paciente"
+  "types": [
+    "system_outage",
+    "billing_issue",
+    "compliance_concern",
+    "staffing_gap",
+    "data_integrity",
+    "vendor_sla_breach"
   ],
   "severities": [
-    "Crítica",
-    "Alta",
-    "Media",
-    "Baja"
+    "critical",
+    "high",
+    "medium",
+    "low"
   ],
   "channels": [
-    "Llamada de clínica",
-    "Correo operativo",
-    "Reporte interno del backoffice",
-    "Alerta automatizada",
-    "Escalado de cumplimiento"
+    "internal_ticket",
+    "phone",
+    "monitoring_alert",
+    "compliance_escalation",
+    "dashboard"
   ],
   "areas": [
-    "Operaciones Clínicas",
-    "Experiencia del Paciente y Acceso",
-    "Ciclo de Ingresos y Facturación",
-    "Cumplimiento y Gobierno del Dato",
-    "Personas y Fuerza Laboral",
-    "Tecnología",
-    "Dirección Ejecutiva"
+    "clinical_operations",
+    "patient_experience",
+    "revenue_cycle",
+    "compliance",
+    "people_and_workforce",
+    "technology"
   ],
   "statuses": [
-    "Abierta",
-    "En revisión",
-    "En curso",
-    "Resuelta",
-    "Cerrada"
+    "open",
+    "assigned",
+    "in_progress",
+    "resolved",
+    "closed",
+    "reopened"
   ],
   "closed_statuses": [
-    "Cerrada"
+    "closed"
   ],
-  "initial_status": "Abierta",
+  "initial_status": "open",
   "transitions": {
-    "Abierta": ["En revisión"],
-    "En revisión": ["En curso"],
-    "En curso": ["Resuelta"],
-    "Resuelta": ["Cerrada"]
+    "open": ["assigned"],
+    "assigned": ["in_progress"],
+    "in_progress": ["resolved"],
+    "resolved": ["closed", "reopened"],
+    "reopened": ["assigned", "in_progress"],
+    "closed": []
   }
 }

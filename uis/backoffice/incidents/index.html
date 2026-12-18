@@ -81,10 +81,14 @@
         <form id="incident-form">
           <label class="form-wide">Título<input name="title" required maxlength="160"></label>
           <label class="form-wide">Descripción<textarea name="description" required rows="4"></textarea><small>No incluyas datos identificables de pacientes.</small></label>
-          <label>Tipo<select name="incident_type" required></select></label>
+          <label>Ubicación de la clínica<input name="clinic_location" maxlength="80" placeholder="Opcional para incidencias a nivel de red"></label>
+          <label>País<select name="country" required></select></label>
+          <label>Tipo<select name="type" required></select></label>
           <label>Severidad<select name="severity" required></select></label>
           <label>Canal de entrada<select name="channel" required></select></label>
           <label>Área responsable<select name="responsible_area" required></select></label>
+          <label>Asignado a<input name="assigned_to" maxlength="120" placeholder="Asignado opcionalmente"></label>
+          <label>Referencia de paciente<input name="patient_ref" maxlength="64" placeholder="Solo token opaco"></label>
           <div class="dialog-actions"><button class="text-button" type="button" id="cancel-dialog">Cancelar</button><button class="primary-button" type="submit">Registrar incidencia</button></div>
         </form>
       </section>
