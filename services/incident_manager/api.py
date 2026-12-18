@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from fastapi import Body, FastAPI, Header, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi import Body, FastAPI, Header, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -135,6 +136,20 @@ def create_app(
                 actor=actor,
             )
         return service.update_incident(incident_id, actor=actor, **payload)
+
+    telemetry_runtime = Path(__file__).resolve().parents[2] / "uis/backoffice/src/services/telemetry.js"
+    if telemetry_runtime.is_file():
+        @app.get("/src/services/telemetry.js")
+        def serve_telemetry_runtime() -> FileResponse:
+            return FileResponse(str(telemetry_runtime), media_type="application/javascript")
+
+    @app.get("/src/services/env.js")
+    def telemetry_environment() -> Response:
+        endpoint = os.environ.get("NEXT_PUBLIC_TELEMETRY_ENDPOINT")
+        if not endpoint:
+            raise HTTPException(status_code=503, detail="NEXT_PUBLIC_TELEMETRY_ENDPOINT is not configured")
+        body = f"window.__HEALTHCORE_ENV__={{NEXT_PUBLIC_TELEMETRY_ENDPOINT:{json.dumps(endpoint)}}};"
+        return Response(content=body, media_type="application/javascript")
 
     app.mount("/", StaticFiles(directory=str(static_dir), html=True), name="backoffice")
     return app

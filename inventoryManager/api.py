@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import json
+import os
 import sqlite3
 from decimal import Decimal
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import FastAPI
-from pydantic import BaseModel
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Extra
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from inventory import (
@@ -35,6 +37,9 @@ class ProductUpdate(BaseModel):
     name: Optional[str] = None
     unit: Optional[str] = None
     reorder_point: Optional[int] = None
+
+    class Config:
+        extra = Extra.forbid
 
 
 class MovementCreate(BaseModel):
@@ -176,8 +181,29 @@ def create_app(inventory: InventoryService) -> FastAPI:
         movements = inventory.reconcile_month_end(reconciliation)
         return [_movement_payload(movement) for movement in movements]
 
+    telemetry_runtime = Path(__file__).resolve().parents[1] / "uis/backoffice/src/services/telemetry.js"
+    if telemetry_runtime.is_file():
+        @app.get("/src/services/telemetry.js")
+        def serve_telemetry_runtime() -> FileResponse:
+            return FileResponse(str(telemetry_runtime), media_type="application/javascript")
+
     static_directory = Path(__file__).resolve().parents[1] / "uis/backoffice/inventory"
     if static_directory.is_dir():
         app.mount("/", StaticFiles(directory=str(static_directory), html=True), name="inventory-ui")
+
+    @app.get("/api/config")
+    def get_config() -> dict:
+        """Serve environment configuration."""
+        return {
+            "NEXT_PUBLIC_TELEMETRY_ENDPOINT": os.getenv("NEXT_PUBLIC_TELEMETRY_ENDPOINT"),
+        }
+
+    @app.get("/src/services/env.js")
+    def telemetry_environment() -> Response:
+        endpoint = os.environ.get("NEXT_PUBLIC_TELEMETRY_ENDPOINT")
+        if not endpoint:
+            raise HTTPException(status_code=503, detail="NEXT_PUBLIC_TELEMETRY_ENDPOINT is not configured")
+        body = f"window.__HEALTHCORE_ENV__={{NEXT_PUBLIC_TELEMETRY_ENDPOINT:{json.dumps(endpoint)}}};"
+        return Response(content=body, media_type="application/javascript")
 
     return app

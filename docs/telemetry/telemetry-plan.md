@@ -106,6 +106,13 @@ No emitir nombres de pacientes, fechas de nacimiento, números de historia clín
 - **Frontend:** los errores no capturados y abandonos requieren instrumentación explícita en `app.js`.
 - **Rendimiento:** carga y latencia requieren medidas de navegador y servidor sincronizadas mediante `session_ref` o `request_ref` no clínico.
 
+## Web Vitals y autenticación
+
+- `performance_web_vital_recorded` se captura una vez por métrica relevante con la ruta explícita `/inventory` o `/incidents` y se procesa en batch periódico junto con telemetría de navegación y carga.
+- LCP, FCP y TTFB se obtienen con `PerformanceObserver` o Navigation Timing; CLS e INP se calculan durante la sesión y se registran al ocultar o cerrar la página.
+- Los eventos de autenticación se centralizan en el hook de sesión del actor: `auth_session_started` al establecer identidad de backoffice, `auth_session_expired` al borrar sesión y `auth_login_attempt_failed` ante credenciales ausentes o fallos de red.
+- `auth_login_attempt_failed` emitirá únicamente `attempt_id` y un `reason_code` estable (`invalid_credentials`, `session_expired` o `network_error`). Nunca emitirá email, contraseña, tokens ni valores ingresados.
+
 ## Reglas de calidad
 
 - Todo evento debe contener `occurred_at` en UTC o una marca temporal equivalente del servidor.

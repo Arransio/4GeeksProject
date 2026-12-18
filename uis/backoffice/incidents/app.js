@@ -7,22 +7,70 @@ const detailPanel = document.querySelector("#detail-panel");
 const panelScrim = document.querySelector("#panel-scrim");
 const notice = document.querySelector("#notice");
 
-document.querySelectorAll("[data-app-link]").forEach((link) => {
-  const appName = link.dataset.appLink;
-  link.href = `${window.location.protocol}//${window.location.hostname}:${link.dataset.port}/`;
-  if (appName === "incidents") {
-    link.classList.add("active");
-    link.setAttribute("aria-current", "page");
-  }
-});
-
 let catalogs;
 let currentIncident;
 let noticeTimer;
 
+function telemetryTrack(eventType, properties) {
+  if (window.HealthCoreTelemetry) {
+    window.HealthCoreTelemetry.track(eventType, properties);
+  }
+}
+
+window.addEventListener("error", () => {
+  telemetryTrack("frontend_error_uncaught", {
+    error_code: "window_error",
+    stack_hash: "0000000000000000000000000000000000000000000000000000000000000000",
+    route: "/incidents",
+  });
+});
+
+window.addEventListener("unhandledrejection", () => {
+  telemetryTrack("frontend_error_uncaught", {
+    error_code: "unhandled_rejection",
+    stack_hash: "0000000000000000000000000000000000000000000000000000000000000000",
+    route: "/incidents",
+  });
+});
+
+document.querySelectorAll("[data-app-link]").forEach((link) => {
+  link.addEventListener("click", () => {
+    telemetryTrack("navigation_section_changed", {
+      from_route: "/incidents",
+      to_route: link.dataset.appLink === "inventory" ? "/inventory" : "/incidents",
+    });
+  });
+});
+
 actorInput.value = localStorage.getItem("incident-manager-actor") || "";
+sessionStorage.setItem("healthcore.telemetry.userId", `operator-${sessionStorage.getItem("healthcore.telemetry.sessionId") || "anonymous"}`);
+
+function recordAuthenticatedSessionStarted() {
+  if (!actorInput.value.trim()) return;
+  telemetryTrack("auth_session_started", {
+    session_id_ref: sessionStorage.getItem("healthcore.telemetry.sessionId") || "session-ref",
+    success: true,
+  });
+}
+
+recordAuthenticatedSessionStarted();
 actorInput.addEventListener("change", () => {
-  localStorage.setItem("incident-manager-actor", actorInput.value.trim());
+  const previousActor = localStorage.getItem("incident-manager-actor") || "";
+  const nextActor = actorInput.value.trim();
+  localStorage.setItem("incident-manager-actor", nextActor);
+
+  if (nextActor) {
+    sessionStorage.setItem("healthcore.telemetry.userId", nextActor);
+    telemetryTrack("auth_session_started", {
+      session_id_ref: sessionStorage.getItem("healthcore.telemetry.sessionId") || "session-ref",
+      success: true,
+    });
+  } else if (previousActor) {
+    telemetryTrack("auth_session_expired", {
+      session_id_ref: sessionStorage.getItem("healthcore.telemetry.sessionId") || "session-ref",
+      active_seconds: 0,
+    });
+  }
 });
 
 async function request(path, options = {}) {
@@ -30,12 +78,41 @@ async function request(path, options = {}) {
   if (options.body) headers["Content-Type"] = "application/json";
   if (options.method && options.method !== "GET") {
     const actor = actorInput.value.trim();
-    if (!actor) throw new Error("Indica tu correo de HealthCore para registrar la autoria.");
+    if (!actor) {
+      telemetryTrack("auth_login_attempt_failed", {
+        attempt_id: globalThis.crypto && typeof globalThis.crypto.randomUUID === "function"
+          ? globalThis.crypto.randomUUID()
+          : `attempt-${Date.now()}`,
+        reason_code: "invalid_credentials",
+      });
+      throw new Error("Indica tu correo de HealthCore para registrar la autoria.");
+    }
     headers["X-Actor"] = actor;
   }
-  const response = await fetch(path, { ...options, headers });
+  let response;
+  try {
+    response = await fetch(path, { ...options, headers });
+  } catch (_error) {
+    telemetryTrack("auth_login_attempt_failed", {
+      attempt_id: globalThis.crypto && typeof globalThis.crypto.randomUUID === "function"
+        ? globalThis.crypto.randomUUID()
+        : `attempt-${Date.now()}`,
+      reason_code: "network_error",
+    });
+    throw new Error("Network error while contacting HealthCore");
+  }
   const payload = await response.json();
-  if (!response.ok) throw new Error(payload.error || `Error ${response.status}`);
+  if (!response.ok) {
+    if (response.status === 401 || response.status === 403) {
+      telemetryTrack("auth_login_attempt_failed", {
+        attempt_id: globalThis.crypto && typeof globalThis.crypto.randomUUID === "function"
+          ? globalThis.crypto.randomUUID()
+          : `attempt-${Date.now()}`,
+        reason_code: "invalid_credentials",
+      });
+    }
+    throw new Error(payload.error || `Error ${response.status}`);
+  }
   return payload;
 }
 

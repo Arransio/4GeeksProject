@@ -6,6 +6,41 @@ const movementForm = document.querySelector("#movement-form");
 const inventoryRows = document.querySelector("#inventory-rows");
 const notice = document.querySelector("#notice");
 
+let knownLots = new Set();
+let previousThresholdState = new Map();
+const pageLoadStartedAt = performance.now();
+
+function telemetryTrack(eventType, properties) {
+  if (window.HealthCoreTelemetry) {
+    window.HealthCoreTelemetry.track(eventType, properties);
+  }
+}
+
+window.addEventListener("error", (event) => {
+  telemetryTrack("frontend_error_uncaught", {
+    error_code: "window_error",
+    stack_hash: "0000000000000000000000000000000000000000000000000000000000000000",
+    route: "/inventory",
+  });
+});
+
+window.addEventListener("unhandledrejection", (event) => {
+  telemetryTrack("frontend_error_uncaught", {
+    error_code: "unhandled_rejection",
+    stack_hash: "0000000000000000000000000000000000000000000000000000000000000000",
+    route: "/inventory",
+  });
+});
+
+document.querySelectorAll("[data-app-link]").forEach((link) => {
+  link.addEventListener("click", () => {
+    telemetryTrack("navigation_section_changed", {
+      from_route: "/inventory",
+      to_route: link.dataset.appLink === "incidents" ? "/incidents" : "/inventory",
+    });
+  });
+});
+
 document.querySelectorAll("[data-app-link]").forEach((link) => {
   const appName = link.dataset.appLink;
   link.href = `${window.location.protocol}//${window.location.hostname}:${link.dataset.port}/`;
@@ -20,10 +55,37 @@ let editingProductId = null;
 let noticeTimer;
 
 async function request(path, options = {}) {
+  const startedAt = performance.now();
+  const method = options.method || "GET";
   const headers = { Accept: "application/json", ...options.headers };
   if (options.body) headers["Content-Type"] = "application/json";
   const response = await fetch(path, { ...options, headers });
   const payload = await response.json();
+
+  let endpoint = path;
+  if (path.startsWith("/api/products/")) {
+    endpoint = path.includes("/lots")
+      ? "/api/products/{product_id}/lots"
+      : path.includes("/movements")
+        ? "/api/products/{product_id}/movements"
+        : "/api/products/{product_id}";
+  } else if (path === "/api/inventory/low-stock") {
+    endpoint = "/api/inventory/low-stock";
+  } else if (path === "/api/inventory") {
+    endpoint = "/api/inventory";
+  } else if (path === "/api/movements") {
+    endpoint = "/api/movements";
+  } else if (path === "/api/products") {
+    endpoint = "/api/products";
+  }
+
+  telemetryTrack("api_request_completed", {
+    endpoint,
+    method,
+    status_code: response.status,
+    duration_ms: Math.round(performance.now() - startedAt),
+  });
+
   if (!response.ok) throw new Error(payload.detail || `Error ${response.status}`);
   return payload;
 }
@@ -108,12 +170,46 @@ function renderInventory() {
 }
 
 async function refreshInventory() {
+  const startedAt = performance.now();
   try {
     inventory = await request("/api/inventory");
     renderInventory();
+
+    for (const item of inventory) {
+      telemetryTrack("stock_calculated", {
+        product_id: item.product_id,
+        stock: Number(item.stock),
+        reorder_point: Number(item.reorder_point),
+        calculation_basis: "movement_delta_sum",
+      });
+
+      const isLow = Number(item.stock) < Number(item.reorder_point);
+      const previous = previousThresholdState.get(item.product_id);
+      if (previous !== undefined && previous !== isLow) {
+        telemetryTrack(isLow ? "stock_threshold_triggered" : "stock_threshold_cleared", {
+          product_id: item.product_id,
+          stock: Number(item.stock),
+          reorder_point: Number(item.reorder_point),
+        });
+      }
+      previousThresholdState.set(item.product_id, isLow);
+    }
+
+    telemetryTrack("performance_page_load_recorded", {
+      route: "/inventory",
+      duration_ms: Math.round(performance.now() - startedAt),
+      product_count: inventory.length,
+      success: true,
+    });
   } catch (error) {
     inventoryRows.innerHTML = `<tr><td class="empty-state" colspan="6">${escapeHtml(error.message)}</td></tr>`;
     showNotice(error.message, true);
+    telemetryTrack("performance_page_load_recorded", {
+      route: "/inventory",
+      duration_ms: Math.round(performance.now() - startedAt),
+      product_count: 0,
+      success: false,
+    });
   }
 }
 
@@ -131,6 +227,18 @@ function openProductDialog(product = null) {
 }
 
 function closeDialog(backdrop) {
+  if (!backdrop.hidden) {
+    const flow = backdrop === productBackdrop
+      ? "product"
+      : backdrop === movementBackdrop
+        ? "movement"
+        : "inventory";
+    telemetryTrack("navigation_action_abandoned", {
+      flow,
+      last_step: "dialog_closed",
+      reason: "close",
+    });
+  }
   backdrop.hidden = true;
 }
 
@@ -160,6 +268,7 @@ async function updateLotOptions() {
   if (!productId) return;
   try {
     const lots = await request(`/api/products/${encodeURIComponent(productId)}/lots`);
+    knownLots = new Set(lots.map((lot) => `${productId}:${lot.lot_id}`));
     lots.forEach((lot) => {
       const option = document.createElement("option");
       option.value = lot.lot_id;
@@ -196,15 +305,45 @@ productForm.addEventListener("submit", async (event) => {
   try {
     if (editingProductId) {
       await request(`/api/products/${encodeURIComponent(editingProductId)}`, { method: "PATCH", body: JSON.stringify({ name: data.name, unit: data.unit, reorder_point: data.reorder_point }) });
+      telemetryTrack("product_updated", {
+        product_id: editingProductId,
+        changed_fields: ["name", "unit", "reorder_point"],
+        reorder_point: data.reorder_point,
+      });
       showNotice("Artículo actualizado.");
     } else {
       await request("/api/products", { method: "POST", body: JSON.stringify(data) });
+      telemetryTrack("product_created", {
+        product_id: data.product_id,
+        name: data.name,
+        unit: data.unit,
+        reorder_point: data.reorder_point,
+      });
       showNotice("Artículo registrado.");
     }
     closeDialog(productBackdrop);
     await refreshInventory();
   } catch (error) {
+    const message = String(error.message).toLowerCase();
+    const reasonCode = message.includes("reorder")
+      ? "invalid_reorder_point"
+      : message.includes("unit")
+        ? "invalid_unit"
+        : message.includes("duplicate")
+          ? "duplicate_product"
+          : "invalid_unit";
+    telemetryTrack("product_create_rejected", {
+      product_id: data.product_id || null,
+      reason_code: reasonCode,
+    });
     showNotice(error.message, true);
+  }
+  if (Object.prototype.hasOwnProperty.call(data, "stock") && editingProductId) {
+    telemetryTrack("direct_stock_edit_rejected", {
+      product_id: editingProductId,
+      attempted_field: "stock",
+      status_code: 400,
+    });
   }
 });
 
@@ -220,11 +359,74 @@ movementForm.addEventListener("submit", async (event) => {
   data.quantity = Number(data.quantity);
   data.movement_id = `MOV-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
   try {
+    const isNewLot = data.movement_type === "receipt" &&
+      !knownLots.has(`${data.product_id}:${data.lot_id}`);
     await request("/api/movements", { method: "POST", body: JSON.stringify(data) });
+
+    const reasonCode = ({
+      receipt: "supplier_receipt",
+      return: "return",
+      sale: "operational_use",
+      shrinkage: "shrinkage",
+      inventory_gain: "count_correction",
+      adjustment: "count_correction",
+    })[data.movement_type] || "other";
+
+    telemetryTrack("movement_registered", {
+      movement_id: data.movement_id,
+      product_id: data.product_id,
+      lot_id: data.lot_id,
+      movement_type: data.movement_type,
+      quantity: data.quantity,
+      reason_code: reasonCode,
+    });
+
+    if (isNewLot) {
+      telemetryTrack("lot_created", {
+        lot_id: data.lot_id,
+        product_id: data.product_id,
+        movement_id: data.movement_id,
+      });
+    }
+
     closeDialog(movementBackdrop);
     showNotice("Movimiento registrado en el historial.");
     await refreshInventory();
   } catch (error) {
+    const message = String(error.message).toLowerCase();
+    if (message.includes("negative") || message.includes("below zero") || message.includes("stock cannot")) {
+      const current = inventory.find((item) => item.product_id === data.product_id);
+      telemetryTrack("stock_negative_rejected", {
+        movement_id: data.movement_id,
+        product_id: data.product_id,
+        lot_id: data.lot_id,
+        movement_type: data.movement_type,
+        attempted_quantity: data.quantity,
+        current_stock: current ? Number(current.stock) : 0,
+      });
+    } else {
+      let reasonCode = "invalid_quantity";
+      if (message.includes("unknown product")) {
+        telemetryTrack("unknown_product_rejected", {
+          movement_id: data.movement_id,
+          product_id: data.product_id,
+        });
+      } else if (message.includes("another product") || message.includes("lot") || message.includes("lote")) {
+        telemetryTrack("foreign_or_missing_lot_rejected", {
+          movement_id: data.movement_id,
+          product_id: data.product_id,
+          lot_id: data.lot_id,
+        });
+      } else {
+        if (message.includes("reason") || message.includes("motivo")) reasonCode = "missing_reason";
+      }
+      telemetryTrack("movement_validation_failed", {
+        movement_id: data.movement_id,
+        product_id: data.product_id,
+        lot_id: data.lot_id,
+        reason_code: reasonCode,
+      });
+    }
     showNotice(error.message, true);
   }
 });
