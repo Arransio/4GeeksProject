@@ -187,10 +187,6 @@ def create_app(inventory: InventoryService) -> FastAPI:
         def serve_telemetry_runtime() -> FileResponse:
             return FileResponse(str(telemetry_runtime), media_type="application/javascript")
 
-    static_directory = Path(__file__).resolve().parents[1] / "uis/backoffice/inventory"
-    if static_directory.is_dir():
-        app.mount("/", StaticFiles(directory=str(static_directory), html=True), name="inventory-ui")
-
     @app.get("/api/config")
     def get_config() -> dict:
         """Serve environment configuration."""
@@ -205,5 +201,9 @@ def create_app(inventory: InventoryService) -> FastAPI:
             raise HTTPException(status_code=503, detail="NEXT_PUBLIC_TELEMETRY_ENDPOINT is not configured")
         body = f"window.__HEALTHCORE_ENV__={{NEXT_PUBLIC_TELEMETRY_ENDPOINT:{json.dumps(endpoint)}}};"
         return Response(content=body, media_type="application/javascript")
+
+    static_directory = Path(__file__).resolve().parents[1] / "uis/backoffice/inventory"
+    if static_directory.is_dir():
+        app.mount("/", StaticFiles(directory=str(static_directory), html=True), name="inventory-ui")
 
     return app

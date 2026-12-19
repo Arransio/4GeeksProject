@@ -9,6 +9,7 @@ const notice = document.querySelector("#notice");
 let knownLots = new Set();
 let previousThresholdState = new Map();
 const pageLoadStartedAt = performance.now();
+let createProductBeforeMovement = false;
 
 function telemetryTrack(eventType, properties) {
   if (window.HealthCoreTelemetry) {
@@ -243,6 +244,12 @@ function closeDialog(backdrop) {
 }
 
 async function openMovementDialog(product = null) {
+  if (inventory.length === 0) {
+    createProductBeforeMovement = true;
+    showNotice("Primero registra un artículo; después podrás registrar su movimiento.");
+    openProductDialog();
+    return;
+  }
   const selector = movementForm.elements.product_id;
   selector.replaceChildren();
   inventory.forEach((item) => {
@@ -323,6 +330,11 @@ productForm.addEventListener("submit", async (event) => {
     }
     closeDialog(productBackdrop);
     await refreshInventory();
+    if (!editingProductId && createProductBeforeMovement) {
+      createProductBeforeMovement = false;
+      const createdProduct = inventory.find((item) => item.product_id === data.product_id);
+      if (createdProduct) await openMovementDialog(createdProduct);
+    }
   } catch (error) {
     const message = String(error.message).toLowerCase();
     const reasonCode = message.includes("reorder")
