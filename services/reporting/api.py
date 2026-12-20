@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 # Import pipeline logic — NOT duplicated here
@@ -117,6 +118,15 @@ def create_reporting_app() -> FastAPI:
         title="HealthCore Executive Reporting",
         version="1.0.0",
         description="KPIs ejecutivos de incidencias para Dra. Okonkwo y Claire Whitfield",
+    )
+
+    # Allow dashboard (file:// or served) to consume the API
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
     )
 
     catalogs = _load_catalogs()

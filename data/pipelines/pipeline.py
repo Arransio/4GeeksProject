@@ -183,7 +183,7 @@ def _ensure_pipeline_schema(database_path: str) -> None:
         conn.commit()
 
 
-# Ensure schema for the default pipeline DB
+# Ensure schema for the default pipeline DB (also called per-flow for custom DBs)
 _ensure_pipeline_schema(DEFAULT_PIPELINE_DB)
 
 
@@ -340,25 +340,19 @@ def _kpis_cache_key(incidents, events):
     return f"kpis::{hash(tuple(ids))}"
 
 
-@task(
-    cache_key_fn=_kpis_cache_key,
-    cache_expiration=timedelta(hours=1),
-)
-def compute_kpis(
+def _compute_kpis_pure(
     incidents: List[Dict[str, Any]], events: List[Dict[str, Any]]
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """Calcular MTTR, clasificar, detectar reincidencias, calcular agregados.
+    """Pure function: compute KPI rows from incidents and events.
 
-    Operación pura (sin IO): transforma los datos extraídos en filas
-    para las tablas detail y summary.
+    Esta función NO usa get_run_logger() ni ningún contexto de Prefect,
+    por lo que puede ser llamada directamente desde tests unitarios.
 
-    Cache: 1 hora. Si el pipeline se re-ejecuta dentro de la misma hora
-    con los mismos datos (mismos incidents con mismos updated_at),
-    devuelve el resultado cacheado.
+    KPIs (company-BRIEFING.md §KPIs a Medir):
+    - Volumen por severidad, Volumen por país, MTTR,
+      Tasa de reincidencia, Críticas abiertas, Distribución por área,
+      Tasa de cumplimiento SLA.
     """
-    logger = get_run_logger()
-    logger.info("Computing KPIs for %d incidents", len(incidents))
-
     # Build a set of reopened incident IDs from events
     reopened_ids: set = set()
     for ev in events:
@@ -494,6 +488,25 @@ def compute_kpis(
         }
         summary_rows.append(summary_row)
 
+    return detail_rows, summary_rows
+
+
+@task(
+    cache_key_fn=_kpis_cache_key,
+    cache_expiration=timedelta(hours=1),
+)
+def compute_kpis(
+    incidents: List[Dict[str, Any]], events: List[Dict[str, Any]]
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Calcular MTTR, clasificar, detectar reincidencias, calcular agregados.
+
+    Cache: 1 hora. Si el pipeline se re-ejecuta dentro de la misma hora
+    con los mismos datos (mismos incidents con mismos updated_at),
+    devuelve el resultado cacheado.
+    """
+    logger = get_run_logger()
+    logger.info("Computing KPIs for %d incidents", len(incidents))
+    detail_rows, summary_rows = _compute_kpis_pure(incidents, events)
     logger.info(
         "Computed %d detail rows and %d summary rows",
         len(detail_rows),
@@ -705,7 +718,126 @@ def log_run(
 
 
 # ---------------------------------------------------------------------------
-# Prefect Flow
+# Subflows (domain-named after company-BRIEFING.md KPIs)
+# ---------------------------------------------------------------------------
+
+@flow(
+    name="subflow_extract_incident_data",
+    description="Extrae incidencias y eventos de auditoría del Incident Manager (fuente: incidents, incident_events)",
+    version="1.0.0",
+)
+def subflow_extract_incident_data(
+    watermark: str,
+    incident_db: str = DEFAULT_INCIDENT_DB,
+    pipeline_db: str = DEFAULT_PIPELINE_DB,
+    reprocess_window_days: int = REPROCESS_WINDOW_DAYS,
+) -> Dict[str, Any]:
+    """Subflow de extracción: obtiene incidencias y sus eventos de auditoría.
+
+    Corresponde a la etapa de extracción del pipeline ejecutivo.
+    Retorna un dict con las incidencias extraídas y sus eventos.
+    """
+    logger = get_run_logger()
+    logger.info("=== Subflow: Extracción de datos de incidencias ===")
+    _ensure_pipeline_schema(pipeline_db)
+
+    incidents = extract_incidents(watermark, incident_db, reprocess_window_days)
+    incident_ids = [inc["incident_id"] for inc in incidents]
+    events = extract_events(incident_ids, incident_db)
+
+    return {
+        "incidents": incidents,
+        "events": events,
+        "incident_count": len(incidents),
+        "event_count": len(events),
+    }
+
+
+@flow(
+    name="subflow_validate_incident_volume",
+    description="Valida el volumen de incidencias extraídas contra el promedio histórico (KPI: alerta temprana de anomalías)",
+    version="1.0.0",
+)
+def subflow_validate_incident_volume(
+    incidents: List[Dict[str, Any]],
+    watermark: str,
+    pipeline_db: str = DEFAULT_PIPELINE_DB,
+) -> Dict[str, Any]:
+    """Subflow de validación de volumen (paso no crítico).
+
+    Se invoca con return_state=True desde el flow principal para que
+    un fallo aquí no interrumpa el ETL completo.
+    """
+    logger = get_run_logger()
+    logger.info("=== Subflow: Validación de volumen de incidencias ===")
+
+    warnings = validate_volume(incidents, watermark, pipeline_db)
+    return {
+        "volume_warnings": warnings if isinstance(warnings, dict) else {},
+        "validated_count": len(incidents),
+    }
+
+
+@flow(
+    name="subflow_transform_compute_kpis",
+    description="Calcula KPIs ejecutivos (MTTR, tasa reincidencia, SLA compliance, críticas abiertas, distribución por severidad/país/área)",
+    version="1.0.0",
+)
+def subflow_transform_compute_kpis(
+    incidents: List[Dict[str, Any]],
+    events: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Subflow de transformación: computa los KPIs a partir de los datos extraídos.
+
+    KPIs calculados (según company-BRIEFING.md):
+    - Volumen por severidad, Volumen por país, MTTR, Tasa de reincidencia,
+      Incidencias críticas abiertas, Distribución por área, Tasa de cumplimiento SLA.
+    """
+    logger = get_run_logger()
+    logger.info("=== Subflow: Transformación y cómputo de KPIs ===")
+
+    detail_rows, summary_rows = compute_kpis(incidents, events)
+
+    return {
+        "detail_rows": detail_rows,
+        "summary_rows": summary_rows,
+        "detail_count": len(detail_rows),
+        "summary_count": len(summary_rows),
+    }
+
+
+@flow(
+    name="subflow_load_reporting_tables",
+    description="Carga los KPIs computados en reporting.incident_kpi_detail y reporting.incident_kpi_summary (UPSERT idempotente)",
+    version="1.0.0",
+)
+def subflow_load_reporting_tables(
+    detail_rows: List[Dict[str, Any]],
+    summary_rows: List[Dict[str, Any]],
+    new_watermark: str,
+    pipeline_db: str = DEFAULT_PIPELINE_DB,
+) -> Dict[str, Any]:
+    """Subflow de carga: persiste los KPIs en las tablas de reporting.
+
+    Realiza UPSERTs idempotentes y actualiza el watermark.
+    """
+    logger = get_run_logger()
+    logger.info("=== Subflow: Carga en tablas de reporting ===")
+    _ensure_pipeline_schema(pipeline_db)
+
+    n_detail = upsert_detail(detail_rows, pipeline_db)
+    n_summary = upsert_summary(summary_rows, pipeline_db)
+    save_pipeline_watermark(new_watermark)
+
+    return {
+        "rows_upserted_detail": n_detail,
+        "rows_upserted_summary": n_summary,
+        "watermark_end": new_watermark,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Prefect Flow (principal)
 # ---------------------------------------------------------------------------
 
 @flow(
@@ -718,7 +850,8 @@ def incident_executive_pipeline(
     incident_db: str = DEFAULT_INCIDENT_DB,
     pipeline_db: str = DEFAULT_PIPELINE_DB,
 ) -> Dict[str, Any]:
-    """Flow principal: extrae, transforma y carga KPIs de incidencias.
+    """Flow principal: orquesta los subflows de extracción, validación,
+    transformación y carga de KPIs de incidencias.
 
     Args:
         triggered_by: Cómo se inició la ejecución ("schedule" o "manual").
@@ -728,6 +861,8 @@ def incident_executive_pipeline(
     Returns:
         Dict con métricas de la ejecución.
     """
+    _ensure_pipeline_schema(pipeline_db)
+
     run_id = f"run-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
     started_at = _now_iso()
     watermark = load_watermark(pipeline_db)
@@ -768,8 +903,16 @@ def incident_executive_pipeline(
     )
 
     try:
-        # ── Extracción (con ventana de reprocesamiento) ──
-        incidents = extract_incidents(watermark, incident_db, REPROCESS_WINDOW_DAYS)
+        # ── Fase 1: Extracción (subflow) ──
+        extract_result = subflow_extract_incident_data(
+            watermark=watermark,
+            incident_db=incident_db,
+            pipeline_db=pipeline_db,
+            reprocess_window_days=REPROCESS_WINDOW_DAYS,
+        )
+
+        incidents = extract_result["incidents"]
+        events = extract_result["events"]
 
         if not incidents:
             finished_at = _now_iso()
@@ -792,27 +935,36 @@ def incident_executive_pipeline(
             result["message"] = "No new incidents to process"
             return result
 
-        # ── Validación de volumen (paso no crítico — fallo no interrumpe el flujo) ──
-        try:
-            volume_result = validate_volume(incidents, watermark, pipeline_db)
-            volume_warnings = volume_result if isinstance(volume_result, dict) else {}
-        except Exception as vol_err:
+        # ── Fase 2: Validación de volumen (subflow no crítico — return_state=True) ──
+        volume_state = subflow_validate_incident_volume(
+            incidents=incidents,
+            watermark=watermark,
+            pipeline_db=pipeline_db,
+            return_state=True,
+        )
+        if volume_state.is_completed():
+            volume_warnings = volume_state.result().get("volume_warnings", {})
+        else:
+            volume_warnings = {"error": f"Volume validation subflow failed: {volume_state.message}"}
             logger = get_run_logger()
-            logger.warning("Volume validation failed (non-critical): %s", vol_err)
-            volume_warnings = {"error": str(vol_err)}
+            logger.warning("Volume validation subflow failed (non-critical): %s", volume_state.message)
 
-        # ── Transformación ──
-        incident_ids = [inc["incident_id"] for inc in incidents]
-        events = extract_events(incident_ids, incident_db)
-        detail_rows, summary_rows = compute_kpis(incidents, events)
+        # ── Fase 3: Transformación (subflow) ──
+        transform_result = subflow_transform_compute_kpis(
+            incidents=incidents,
+            events=events,
+        )
+        detail_rows = transform_result["detail_rows"]
+        summary_rows = transform_result["summary_rows"]
 
-        # ── Carga ──
-        n_detail = upsert_detail(detail_rows, pipeline_db)
-        n_summary = upsert_summary(summary_rows, pipeline_db)
-
-        # ── Watermark ──
+        # ── Fase 4: Carga (subflow) ──
         new_watermark = max(inc["updated_at"] for inc in incidents)
-        save_pipeline_watermark(new_watermark)
+        load_result = subflow_load_reporting_tables(
+            detail_rows=detail_rows,
+            summary_rows=summary_rows,
+            new_watermark=new_watermark,
+            pipeline_db=pipeline_db,
+        )
 
         # ── Log de finalización ──
         finished_at = _now_iso()
@@ -820,6 +972,9 @@ def incident_executive_pipeline(
             datetime.fromisoformat(finished_at)
             - datetime.fromisoformat(started_at)
         ).total_seconds()
+
+        n_detail = load_result["rows_upserted_detail"]
+        n_summary = load_result["rows_upserted_summary"]
 
         log_run(
             run_id,
