@@ -27,6 +27,7 @@ class CreateIncidentRequest(BaseModel):
     severity: str
     channel: str
     responsible_area: str
+    country: str = "unknown"
 
 
 def load_catalogs(path: str | Path) -> IncidentCatalogs:
@@ -103,6 +104,7 @@ def create_app(
             severity=payload.severity,
             channel=payload.channel,
             responsible_area=payload.responsible_area,
+            country=payload.country,
             actor=_actor(x_actor),
         )
 

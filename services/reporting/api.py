@@ -98,6 +98,8 @@ class KPISummaryRow(BaseModel):
     mttr_hours: Optional[float]
     reopened_rate: Optional[float]
     critical_open: int
+    sla_compliance_rate: Optional[float]
+    sla_eligible_count: int
 
 
 # ---------------------------------------------------------------------------
@@ -337,10 +339,14 @@ def create_reporting_app() -> FastAPI:
                     "mttr_hours": None,
                     "reopened_rate": None,
                     "critical_open": 0,
+                    "sla_compliance_rate": None,
+                    "sla_eligible_count": 0,
                     "_total_reopened": 0,
                     "_total_incidents_raw": 0,
                     "_mttr_accum": 0,
                     "_mttr_count": 0,
+                    "_sla_compliant_accum": 0,
+                    "_sla_eligible_accum": 0,
                 }
 
             agg = period_groups[period]
@@ -353,6 +359,8 @@ def create_reporting_app() -> FastAPI:
             agg["critical_open"] += row["critical_open"]
             agg["_total_reopened"] += row["reopened_incidents"]
             agg["_total_incidents_raw"] += row["total_incidents"]
+            agg["_sla_compliant_accum"] += row.get("sla_compliant_incidents", 0)
+            agg["_sla_eligible_accum"] += row.get("sla_eligible_incidents", 0)
 
             if row["avg_mttr_seconds"] is not None:
                 agg["_mttr_accum"] += row["avg_mttr_seconds"] * row["resolved_incidents"]
@@ -374,6 +382,14 @@ def create_reporting_app() -> FastAPI:
             if agg["_total_incidents_raw"] > 0:
                 reopened_rate = round(
                     agg["_total_reopened"] / agg["_total_incidents_raw"], 4
+                )
+
+            # SLA compliance rate
+            sla_compliance_rate = None
+            sla_eligible_count = agg["_sla_eligible_accum"]
+            if sla_eligible_count > 0:
+                sla_compliance_rate = round(
+                    agg["_sla_compliant_accum"] / sla_eligible_count, 4
                 )
 
             # Build by_area from available data (we don't have area in summary, so query detail)
@@ -406,6 +422,8 @@ def create_reporting_app() -> FastAPI:
                     mttr_hours=mttr_hours,
                     reopened_rate=reopened_rate,
                     critical_open=agg["critical_open"],
+                    sla_compliance_rate=sla_compliance_rate,
+                    sla_eligible_count=sla_eligible_count,
                 )
             )
 

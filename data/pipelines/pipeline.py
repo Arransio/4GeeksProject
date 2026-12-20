@@ -40,6 +40,15 @@ DEFAULT_PIPELINE_DB = "pipeline.sqlite3"
 REPROCESS_WINDOW_DAYS = 7
 FLOW_NAME = "incident_executive_pipeline"
 
+# SLA thresholds per severity (in seconds)
+# From PIPELINE_DESIGN.md §KPI: Crítica < 72h, Alta < 7d
+SLA_THRESHOLDS = {
+    "Crítica": 72 * 3600,       # 72 hours
+    "Alta": 7 * 24 * 3600,      # 7 days
+    "Media": 14 * 24 * 3600,    # 14 days (implied)
+    "Baja": 30 * 24 * 3600,     # 30 days (implied)
+}
+
 # ---------------------------------------------------------------------------
 # Local SQLite store helpers
 # ---------------------------------------------------------------------------
@@ -112,6 +121,7 @@ def _ensure_pipeline_schema(database_path: str) -> None:
                 created_at TEXT NOT NULL,
                 resolved_at TEXT,
                 mttr_seconds INTEGER,
+                sla_compliant INTEGER,          -- 1=within SLA, 0=breached, NULL=no SLA defined
                 updated_at TEXT NOT NULL,
                 _pipeline_updated_at TEXT NOT NULL
             );
@@ -129,6 +139,8 @@ def _ensure_pipeline_schema(database_path: str) -> None:
                 max_mttr_seconds INTEGER,
                 min_mttr_seconds INTEGER,
                 critical_open INTEGER NOT NULL DEFAULT 0,
+                sla_compliant_incidents INTEGER DEFAULT 0,
+                sla_eligible_incidents INTEGER DEFAULT 0,
                 PRIMARY KEY (period, severity, country)
             );
 
@@ -157,6 +169,17 @@ def _ensure_pipeline_schema(database_path: str) -> None:
             );
             """
         )
+        # Backward-compatible ALTER TABLE for existing databases
+        # (new columns added after initial creation)
+        for alter_sql in [
+            "ALTER TABLE reporting_incident_kpi_detail ADD COLUMN sla_compliant INTEGER",
+            "ALTER TABLE reporting_incident_kpi_summary ADD COLUMN sla_compliant_incidents INTEGER DEFAULT 0",
+            "ALTER TABLE reporting_incident_kpi_summary ADD COLUMN sla_eligible_incidents INTEGER DEFAULT 0",
+        ]:
+            try:
+                conn.execute(alter_sql)
+            except Exception:
+                pass  # Column already exists
         conn.commit()
 
 
@@ -376,6 +399,13 @@ def compute_kpis(
 
         is_reopened = 1 if incident_id in reopened_ids else 0
 
+        # SLA compliance: resolved incidents are checked against thresholds
+        sla_compliant = None  # NULL = no SLA defined or not resolved
+        if mttr_seconds is not None:
+            threshold = SLA_THRESHOLDS.get(severity)
+            if threshold is not None:
+                sla_compliant = 1 if mttr_seconds <= threshold else 0
+
         detail_rows.append(
             {
                 "incident_id": incident_id,
@@ -391,6 +421,7 @@ def compute_kpis(
                 "created_at": created_at,
                 "resolved_at": resolved_at,
                 "mttr_seconds": mttr_seconds,
+                "sla_compliant": sla_compliant,
                 "updated_at": inc.get("updated_at", now_iso),
                 "_pipeline_updated_at": now_iso,
             }
@@ -409,6 +440,8 @@ def compute_kpis(
                 "reopened_incidents": 0,
                 "mttr_values": [],
                 "critical_open": 0,
+                "sla_compliant_incidents": 0,
+                "sla_eligible_incidents": 0,
             }
         agg = period_aggregates[key]
         agg["total_incidents"] += 1
@@ -419,6 +452,12 @@ def compute_kpis(
         if mttr_seconds is not None:
             agg["resolved_incidents"] += 1
             agg["mttr_values"].append(mttr_seconds)
+            # Track SLA compliance
+            threshold = SLA_THRESHOLDS.get(severity)
+            if threshold is not None:
+                agg["sla_eligible_incidents"] += 1
+                if mttr_seconds <= threshold:
+                    agg["sla_compliant_incidents"] += 1
         else:
             # Not resolved — count as open if not in a closed status
             if status.lower() not in ("resuelto", "cerrado", "resolved", "closed"):
@@ -450,6 +489,8 @@ def compute_kpis(
             "max_mttr_seconds": max(mttr_vals) if mttr_vals else None,
             "min_mttr_seconds": min(mttr_vals) if mttr_vals else None,
             "critical_open": agg["critical_open"],
+            "sla_compliant_incidents": agg["sla_compliant_incidents"],
+            "sla_eligible_incidents": agg["sla_eligible_incidents"],
         }
         summary_rows.append(summary_row)
 
@@ -542,11 +583,13 @@ def upsert_detail(
             """INSERT INTO reporting_incident_kpi_detail
                (incident_id, period, title, incident_type, severity, country,
                 channel, responsible_area, status, is_reopened,
-                created_at, resolved_at, mttr_seconds, updated_at, _pipeline_updated_at)
+                created_at, resolved_at, mttr_seconds, sla_compliant,
+                updated_at, _pipeline_updated_at)
                VALUES (
                    :incident_id, :period, :title, :incident_type, :severity, :country,
                    :channel, :responsible_area, :status, :is_reopened,
-                   :created_at, :resolved_at, :mttr_seconds, :updated_at, :_pipeline_updated_at
+                   :created_at, :resolved_at, :mttr_seconds, :sla_compliant,
+                   :updated_at, :_pipeline_updated_at
                )
                ON CONFLICT (incident_id) DO UPDATE SET
                    severity=excluded.severity,
@@ -555,6 +598,7 @@ def upsert_detail(
                    is_reopened=excluded.is_reopened,
                    resolved_at=excluded.resolved_at,
                    mttr_seconds=excluded.mttr_seconds,
+                   sla_compliant=excluded.sla_compliant,
                    updated_at=excluded.updated_at,
                    _pipeline_updated_at=excluded._pipeline_updated_at""",
             rows,
@@ -581,11 +625,13 @@ def upsert_summary(
             """INSERT INTO reporting_incident_kpi_summary
                (period, severity, country, total_incidents, open_incidents,
                 resolved_incidents, reopened_incidents, avg_mttr_seconds,
-                max_mttr_seconds, min_mttr_seconds, critical_open)
+                max_mttr_seconds, min_mttr_seconds, critical_open,
+                sla_compliant_incidents, sla_eligible_incidents)
                VALUES (
                    :period, :severity, :country, :total_incidents, :open_incidents,
                    :resolved_incidents, :reopened_incidents, :avg_mttr_seconds,
-                   :max_mttr_seconds, :min_mttr_seconds, :critical_open
+                   :max_mttr_seconds, :min_mttr_seconds, :critical_open,
+                   :sla_compliant_incidents, :sla_eligible_incidents
                )
                ON CONFLICT (period, severity, country) DO UPDATE SET
                    total_incidents=excluded.total_incidents,
@@ -595,7 +641,9 @@ def upsert_summary(
                    avg_mttr_seconds=excluded.avg_mttr_seconds,
                    max_mttr_seconds=excluded.max_mttr_seconds,
                    min_mttr_seconds=excluded.min_mttr_seconds,
-                   critical_open=excluded.critical_open""",
+                   critical_open=excluded.critical_open,
+                   sla_compliant_incidents=excluded.sla_compliant_incidents,
+                   sla_eligible_incidents=excluded.sla_eligible_incidents""",
             rows,
         )
     except Exception as exc:

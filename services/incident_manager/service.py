@@ -102,6 +102,7 @@ class IncidentService:
                     channel TEXT NOT NULL,
                     responsible_area TEXT NOT NULL,
                     status TEXT NOT NULL,
+                    country TEXT NOT NULL DEFAULT 'unknown',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -178,6 +179,7 @@ class IncidentService:
         channel: str,
         responsible_area: str,
         actor: str,
+        country: str = "unknown",
     ) -> dict[str, str]:
         values = {
             "title": self._require_text("title", title),
@@ -192,6 +194,7 @@ class IncidentService:
             "responsible_area": self._require_catalog_value(
                 "responsible area", responsible_area, self.catalogs.areas
             ),
+            "country": country,
         }
         actor = self._require_text("actor", actor, actor=True)
         incident_id = f"INC-{uuid.uuid4().hex[:12].upper()}"
@@ -200,8 +203,8 @@ class IncidentService:
             self._connection.execute(
                 """INSERT INTO incidents
                    (incident_id, title, description, incident_type, severity, channel,
-                    responsible_area, status, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    responsible_area, status, country, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     incident_id,
                     values["title"],
@@ -211,6 +214,7 @@ class IncidentService:
                     values["channel"],
                     values["responsible_area"],
                     self.catalogs.initial_status,
+                    values.get("country", "unknown"),
                     occurred_at,
                     occurred_at,
                 ),
@@ -255,7 +259,7 @@ class IncidentService:
         return [self._row_to_dict(row) for row in rows]
 
     def update_incident(self, incident_id: str, *, actor: str, **changes: str) -> dict[str, str]:
-        editable = {"title", "description", "incident_type", "severity", "channel"}
+        editable = {"title", "description", "incident_type", "severity", "channel", "country"}
         if not changes or set(changes) - editable:
             raise InvalidIncident("Only title, description, type, severity, and channel are editable")
         actor = self._require_text("actor", actor, actor=True)
