@@ -17,3 +17,9 @@ build/
 
 # Prefect
 .prefect/
+
+# Generated CSV exports (nightly_export)
+data/raw/telemetry_*.csv
+
+# Logs
+logs/*.log

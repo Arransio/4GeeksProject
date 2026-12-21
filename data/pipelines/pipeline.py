@@ -101,7 +101,7 @@ def _executemany_db(
 # ---------------------------------------------------------------------------
 
 def _ensure_pipeline_schema(database_path: str) -> None:
-    """Create pipeline_runs, pipeline_watermarks, and reporting tables."""
+    """Create pipeline_runs, pipeline_watermarks, reporting tables, and job_runs."""
     conn = _get_connection(database_path)
     with _connection_locks[database_path]:
         conn.executescript(
@@ -167,9 +167,25 @@ def _ensure_pipeline_schema(database_path: str) -> None:
                 flow_name TEXT PRIMARY KEY,
                 watermark TEXT NOT NULL
             );
+
+            -- Job runs for background process orchestration (nightly_export, etc.)
+            -- Máquina de estados: pending -> processing -> completed | failed
+            -- Estado 'processing' actúa como distributed lock.
+            CREATE TABLE IF NOT EXISTS job_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_name TEXT NOT NULL,
+                target_date TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (status IN ('pending','processing','completed','failed')),
+                started_at TEXT,
+                finished_at TEXT,
+                error_message TEXT,
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+            CREATE INDEX IF NOT EXISTS job_runs_lookup_idx
+                ON job_runs (job_name, target_date);
             """
         )
-        # Backward-compatible ALTER TABLE for existing databases
         # (new columns added after initial creation)
         for alter_sql in [
             "ALTER TABLE reporting_incident_kpi_detail ADD COLUMN sla_compliant INTEGER",
