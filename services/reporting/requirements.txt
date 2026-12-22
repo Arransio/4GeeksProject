@@ -2,3 +2,6 @@ prefect>=2.10,<3
 fastapi>=0.95
 uvicorn>=0.20
 pydantic>=1.10,<2
+celery==5.0.5
+redis>=3.5
+flower>=1.0,<2

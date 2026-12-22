@@ -28,6 +28,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 # Import pipeline logic — NOT duplicated here
+from celery.result import AsyncResult
+
 from data.pipelines.pipeline import (
     FLOW_NAME,
     DEFAULT_PIPELINE_DB,
@@ -36,6 +38,7 @@ from data.pipelines.pipeline import (
     _get_connection,
     _connection_locks,
 )
+from services.celery_app import celery_app, run_pipeline_async
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -81,6 +84,13 @@ class PipelineTriggerResponse(BaseModel):
     state: str
     triggered_by: str
     message: str
+
+
+class TaskStatusResponse(BaseModel):
+    task_id: str
+    status: str
+    result: Optional[Dict[str, Any]] = None
+    error: Optional[str] = None
 
 
 class HealthResponse(BaseModel):
@@ -224,26 +234,64 @@ def create_reporting_app() -> FastAPI:
 
     # ---------- POST /reporting/pipeline/trigger ----------
 
-    @app.post("/reporting/pipeline/trigger")
+    @app.post("/reporting/pipeline/trigger", status_code=202)
     def trigger_pipeline() -> PipelineTriggerResponse:
-        """Disparar el pipeline de KPIs ejecutivos manualmente.
+        """Encolar la ejecución del pipeline de KPIs ejecutivos.
+
+        Ahora es asíncrona: encola una tarea Celery y devuelve 202 Accepted
+        con el task_id de Celery. El worker ejecuta el pipeline en segundo
+        plano. Consultar GET /reporting/tasks/{task_id} para ver el resultado.
 
         Útil para:
         - Backfill después de una corrección
         - Verificación en desarrollo
         - Ejecución ad-hoc solicitada por Claire Whitfield
+
+        Returns 202 Accepted con task_id inmediatamente (< 200ms).
         """
-        result = incident_executive_pipeline(triggered_by="manual")
+        task = run_pipeline_async.delay(triggered_by="manual")
 
         return PipelineTriggerResponse(
-            run_id=result.get("run_id", "unknown"),
-            state=result.get("state", "Unknown"),
+            run_id=task.id,
+            state="PENDING",
             triggered_by="manual",
             message=(
-                "Pipeline ejecutado exitosamente"
-                if result.get("state") == "Completed"
-                else f"Pipeline falló: {result.get('error', 'Unknown error')}"
+                "Tarea encolada. Consulta GET /reporting/tasks/"
+                f"{task.id} para ver el resultado."
             ),
+        )
+
+    # ---------- GET /reporting/tasks/{task_id} ----------
+
+    @app.get("/reporting/tasks/{task_id}")
+    def get_task_status(task_id: str) -> TaskStatusResponse:
+        """Consultar el estado de una tarea Celery.
+
+        Los estados reflejan los estados reales de Celery:
+        - PENDING: en cola, no ha empezado
+        - STARTED: el worker está ejecutando
+        - SUCCESS: completada exitosamente
+        - FAILURE: falló (incluye reintentos)
+
+        El campo result contiene la respuesta del pipeline si SUCCESS,
+        o el mensaje de error si FAILURE.
+        """
+        async_result: AsyncResult = celery_app.AsyncResult(task_id)
+
+        status = async_result.status  # PENDING/STARTED/SUCCESS/FAILURE
+        result = None
+        error = None
+
+        if status == "SUCCESS" and async_result.result:
+            result = async_result.result
+        elif status == "FAILURE":
+            error = str(async_result.result) if async_result.result else "Unknown error"
+
+        return TaskStatusResponse(
+            task_id=task_id,
+            status=status,
+            result=result,
+            error=error,
         )
 
     # ---------- GET /reporting/kpis/summary ----------
