@@ -1,0 +1,51 @@
+{
+  "types": [
+    "system_outage",
+    "billing_issue",
+    "compliance_concern",
+    "staffing_gap",
+    "data_integrity",
+    "vendor_sla_breach"
+  ],
+  "severities": [
+    "critical",
+    "high",
+    "medium",
+    "low"
+  ],
+  "channels": [
+    "internal_ticket",
+    "phone",
+    "monitoring_alert",
+    "compliance_escalation",
+    "dashboard"
+  ],
+  "areas": [
+    "clinical_operations",
+    "patient_experience",
+    "revenue_cycle",
+    "compliance",
+    "people_and_workforce",
+    "technology"
+  ],
+  "statuses": [
+    "open",
+    "assigned",
+    "in_progress",
+    "resolved",
+    "closed",
+    "reopened"
+  ],
+  "closed_statuses": [
+    "closed"
+  ],
+  "initial_status": "open",
+  "transitions": {
+    "open": ["assigned"],
+    "assigned": ["in_progress"],
+    "in_progress": ["resolved"],
+    "resolved": ["closed", "reopened"],
+    "reopened": ["assigned", "in_progress"],
+    "closed": []
+  }
+}
