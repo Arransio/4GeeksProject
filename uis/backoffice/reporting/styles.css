@@ -1,0 +1,342 @@
+/* =========================================================================
+   HealthCore — KPIs Ejecutivos Dashboard
+   Estilos específicos para el panel de indicadores de negocio.
+   Legible para stakeholder no técnico (Dra. Okonkwo, Claire Whitfield).
+   ========================================================================= */
+
+/* ── Design tokens (inlined from backoffice shared styles) ── */
+:root {
+  --ink: #1c2927;
+  --paper: #fff;
+  --canvas: #f4f5f2;
+  --line: #dce2de;
+  --muted: #64716d;
+  --green: #136b57;
+  --green-wash: #e7f2ed;
+  --green-dark: #0e5143;
+  --red: #a33e36;
+  --amber: #a45b0a;
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  background: var(--canvas);
+  color: var(--ink);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ── App shell layout (shared backoffice pattern) ── */
+.app-shell { min-height: 100vh; display: grid; grid-template-columns: 226px minmax(0, 1fr); }
+
+.sidebar {
+  background: #19332f;
+  color: #f3f6f3;
+  min-height: 100vh;
+  padding: 27px 17px 18px;
+  display: flex;
+  flex-direction: column;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-decoration: none;
+  color: #f3f6f3;
+  margin-bottom: 30px;
+}
+
+.brand-mark {
+  width: 36px; height: 36px;
+  border: 1px solid #6e9a8b;
+  display: grid;
+  place-items: center;
+  font-family: Georgia, serif;
+  font-size: 21px;
+  color: #b7d3c7;
+}
+
+.brand strong { font-size: 16px; font-weight: 600; }
+.brand small { display: block; font-size: 8px; letter-spacing: 2px; opacity: 0.7; font-weight: 500; }
+
+.nav-caption {
+  font-size: 10px;
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+  color: #85a298;
+  margin: 18px 0 4px;
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 12px 10px;
+  border-radius: 4px;
+  color: #e8efeb;
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.nav-item:hover { background: #2b4c43; }
+
+.nav-item-active {
+  background: rgba(255,255,255,0.08);
+  color: #fff;
+  font-weight: 600;
+}
+
+.nav-symbol { font-size: 12px; font-weight: 400; color: #85a298; width: 20px; }
+
+.sidebar-bottom {
+  margin-top: auto;
+  padding: 15px 9px 2px;
+  border-top: 1px solid #39534c;
+}
+
+.region-label { font-size: 11px; }
+.status-dot { display: inline-block; width: 7px; height: 7px; background: #66bb6a; border-radius: 50%; margin-right: 6px; }
+
+.sidebar-foot { color: #a7bbb2; display: flex; justify-content: space-between; font-size: 11px; margin-top: 12px; }
+.sidebar-foot span { color: #e4eee8; }
+
+.main-content { min-width: 0; padding: 0 42px 54px; }
+
+.topbar {
+  height: 68px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+}
+
+.breadcrumb { color: var(--muted); font-size: 12px; }
+.breadcrumb span { padding: 0 8px; color: #a9b3ae; }
+
+.page-heading {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 35px 0 25px;
+}
+
+/* ── Period badge ── */
+.period-badge {
+  display: inline-block;
+  background: var(--green-wash, #e7f2ed);
+  color: var(--green-dark, #0e5143);
+  padding: 6px 16px;
+  border-radius: 20px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+}
+
+/* ── KPI sections ── */
+.kpi-section {
+  background: var(--paper, #fff);
+  margin: 16px 24px;
+  padding: 20px 24px 24px;
+  border-radius: 12px;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+  border: 1px solid var(--line, #dce2de);
+}
+
+.kpi-heading {
+  font-size: 17px;
+  font-weight: 650;
+  margin: 0 0 4px;
+  color: var(--ink, #1c2927);
+}
+
+.kpi-desc {
+  font-size: 13px;
+  color: var(--muted, #64716d);
+  margin: 0 0 16px;
+}
+
+/* ── KPI chart / value display ── */
+.kpi-chart {
+  min-height: 48px;
+}
+
+.kpi-loading {
+  color: var(--muted, #64716d);
+  font-style: italic;
+  font-size: 13px;
+}
+
+/* ── Metric cards (inline values) ── */
+.metric-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.metric-card {
+  background: var(--canvas, #f4f5f2);
+  border-radius: 8px;
+  padding: 12px 16px;
+  min-width: 100px;
+  text-align: center;
+}
+
+.metric-card .metric-value {
+  font-size: 26px;
+  font-weight: 700;
+  color: var(--ink, #1c2927);
+  display: block;
+  line-height: 1.2;
+}
+
+.metric-card .metric-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--muted, #64716d);
+  display: block;
+  margin-top: 2px;
+}
+
+.metric-card.metric-critical .metric-value {
+  color: var(--red, #a33e36);
+}
+
+.metric-card.metric-good .metric-value {
+  color: var(--green, #136b57);
+}
+
+.metric-card.metric-warning .metric-value {
+  color: var(--amber, #a45b0a);
+}
+
+/* ── Bar chart (simple CSS bars) ── */
+.bar-chart {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bar-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.bar-label {
+  width: 120px;
+  font-size: 13px;
+  text-align: right;
+  flex-shrink: 0;
+  color: var(--ink, #1c2927);
+}
+
+.bar-track {
+  flex: 1;
+  height: 24px;
+  background: var(--canvas, #f4f5f2);
+  border-radius: 4px;
+  overflow: hidden;
+  position: relative;
+}
+
+.bar-fill {
+  height: 100%;
+  border-radius: 4px;
+  transition: width 0.4s ease;
+  min-width: 2px;
+}
+
+.bar-fill.severity-critica { background: var(--red, #a33e36); }
+.bar-fill.severity-alta { background: var(--amber, #a45b0a); }
+.bar-fill.severity-media { background: #3a8b7a; }
+.bar-fill.severity-baja { background: #7cb3a4; }
+.bar-fill.country-uk { background: #4a7c96; }
+.bar-fill.country-us { background: var(--green, #136b57); }
+.bar-fill.area-default { background: var(--green, #136b57); }
+
+.bar-value {
+  width: 50px;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  flex-shrink: 0;
+  color: var(--ink, #1c2927);
+}
+
+/* ── Detail table ── */
+.kpi-detail-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.kpi-detail-table th {
+  text-align: left;
+  padding: 8px 12px;
+  border-bottom: 2px solid var(--line, #dce2de);
+  font-weight: 600;
+  color: var(--muted, #64716d);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  font-size: 11px;
+}
+
+.kpi-detail-table td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line, #dce2de);
+}
+
+.kpi-detail-table tr:last-child td {
+  border-bottom: none;
+}
+
+/* ── Status indicators ── */
+.status-ok {
+  color: var(--green, #136b57);
+  font-weight: 600;
+}
+
+.status-warn {
+  color: var(--amber, #a45b0a);
+  font-weight: 600;
+}
+
+.status-critical {
+  color: var(--red, #a33e36);
+  font-weight: 600;
+}
+
+/* ── Active nav item ── */
+.nav-item-active {
+  background: rgba(255,255,255,0.08);
+  color: #fff;
+  font-weight: 600;
+}
+
+/* ── Responsive tweaks ── */
+@media (max-width: 700px) {
+  .app-shell { grid-template-columns: 70px minmax(0, 1fr); }
+  .sidebar { padding: 20px 10px 14px; align-items: center; }
+  .brand { gap: 0; }
+  .brand strong, .brand small, .nav-caption, .nav-symbol, .nav-item span:not(.nav-symbol) { display: none; }
+  .nav-item { width: 48px; height: 48px; justify-content: center; padding: 0; margin-top: 8px; font-size: 0; }
+  .sidebar-bottom { padding: 14px 0 0; }
+  .sidebar-foot { display: none; }
+  .main-content { padding: 0 24px 40px; }
+
+  .kpi-section {
+    margin: 12px;
+    padding: 16px;
+  }
+  .bar-label {
+    width: 80px;
+    font-size: 12px;
+  }
+}

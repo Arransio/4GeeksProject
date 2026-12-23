@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+
+# SQLite databases (generated at runtime)
+*.sqlite3
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+
+# Prefect
+.prefect/
+
+# Generated CSV exports (nightly_export)
+data/raw/telemetry_*.csv
+
+# Logs
+logs/*.log

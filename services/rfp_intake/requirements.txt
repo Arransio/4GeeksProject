@@ -1,0 +1,6 @@
+# Dependencies for rfp_intake service
+fastapi>=0.70.0
+uvicorn>=0.15.0
+python-multipart>=0.0.5
+PyMuPDF<1.19
+py-readability-metrics>=4.68.0
