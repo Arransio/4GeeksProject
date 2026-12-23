@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RFP Intake | HealthCore Operations</title>
+    <link rel="stylesheet" href="styles.css?v=2">
+</head>
+<body>
+    <div class="app-shell">
+      <aside class="sidebar" aria-label="Navegacion principal">
+        <a class="brand" href="/" aria-label="HealthCore Operations">
+          <span class="brand-mark">H</span>
+          <span><strong>HealthCore</strong><small>OPERACIONES</small></span>
+        </a>
+        <div class="nav-caption">GESTION</div>
+        <a class="nav-item" data-app-link="incidents" data-port="8765" href="http://127.0.0.1:8765/" title="Incidencias"><span class="nav-symbol">01</span>Incidencias</a>
+        <a class="nav-item" data-app-link="inventory" data-port="8766" href="http://127.0.0.1:8766/" title="Inventario"><span class="nav-symbol">02</span>Inventario</a>
+        <a class="nav-item" data-app-link="reporting" data-port="8767" href="http://127.0.0.1:8767/" title="KPIs Ejecutivos"><span class="nav-symbol">03</span>KPIs Ejecutivos</a>
+        <a class="nav-item nav-item-active" data-app-link="rfp" data-port="8777" href="/" title="RFP Intake"><span class="nav-symbol">04</span>RFP Intake</a>
+        <div class="sidebar-bottom">
+          <div class="region-label"><span class="status-dot"></span>Red activa</div>
+          <div class="sidebar-foot">12 clínicas <span>US + UK</span></div>
+        </div>
+      </aside>
+
+      <main class="main-content">
+        <header class="topbar">
+          <div class="breadcrumb">Operaciones <span>/</span> RFP Intake</div>
+          <span class="storage-label"><span class="storage-dot"></span>Pipeline de clasificación</span>
+        </header>
+
+        <section class="page-heading">
+          <div>
+            <p class="eyebrow">ADMISION DE PROPUESTAS</p>
+            <h1>RFP Intake</h1>
+            <p class="subheading">Pipeline de clasificación y análisis de Solicitudes de Propuesta (Hito 9)</p>
+          </div>
+        </section>
+
+        <!-- Upload Section -->
+        <section class="card upload-card">
+            <h3>📤 Subir nueva RFP</h3>
+            <form id="uploadForm" class="upload-form">
+                <div class="form-group">
+                    <label for="fileInput">Seleccionar archivo PDF</label>
+                    <input type="file" id="fileInput" accept=".pdf" required>
+                </div>
+                <button type="submit" class="primary-button" id="uploadBtn">
+                    ⬆ Subir y analizar
+                </button>
+            </form>
+            <div id="uploadStatus" class="status-message hidden"></div>
+        </section>
+
+        <!-- Ticket List -->
+        <section class="card" id="ticketsSection">
+            <div class="filters" aria-label="Filtros de RFP">
+                <label>Estado<select id="statusFilter"><option value="">Todos</option><option value="analizando">🔍 Analizando</option><option value="analisis_completo">✅ Análisis completo</option><option value="descartado">❌ Descartado</option></select></label>
+                <button class="text-button" type="button" id="refreshBtn">🔄 Refrescar</button>
+            </div>
+            <div class="section-heading">
+                <h2>📋 Tickets</h2>
+                <span class="updated-label" id="ticketCount">Cargando...</span>
+            </div>
+            <div id="ticketsContainer">
+                <p class="loading">Cargando tickets...</p>
+            </div>
+        </section>
+
+        <!-- Ticket Detail Modal -->
+        <div id="ticketModal" class="modal hidden">
+            <div class="modal-content">
+                <span class="close-btn" id="closeModal">&times;</span>
+                <div id="ticketDetail">
+                    <p class="loading">Cargando detalle...</p>
+                </div>
+            </div>
+        </div>
+    </main>
+    </div><!-- /.app-shell -->
+
+    <script src="app.js?v=2"></script>
+</body>
+</html>
