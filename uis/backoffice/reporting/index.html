@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f4f5f2">
+    <title>KPIs Ejecutivos | HealthCore Operations</title>
+    <meta name="healthcore-route" content="/reporting">
+    <link rel="stylesheet" href="./styles.css">
+    <script src="./app.js" defer></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar" aria-label="Navegacion principal">
+        <a class="brand" href="/" aria-label="HealthCore Operations">
+          <span class="brand-mark">H</span>
+          <span><strong>HealthCore</strong><small>OPERACIONES</small></span>
+        </a>
+        <div class="nav-caption">GESTION</div>
+        <a class="nav-item" data-app-link="incidents" data-port="8765" href="http://127.0.0.1:8765/" title="Incidencias"><span class="nav-symbol">01</span>Incidencias</a>
+        <a class="nav-item" data-app-link="inventory" data-port="8766" href="http://127.0.0.1:8766/" title="Inventario"><span class="nav-symbol">02</span>Inventario</a>
+        <a class="nav-item nav-item-active" data-app-link="reporting" href="/" title="KPIs Ejecutivos"><span class="nav-symbol">03</span>KPIs Ejecutivos</a>
+        <a class="nav-item" data-app-link="rfp" data-port="8777" href="http://127.0.0.1:8777/" title="RFP Intake"><span class="nav-symbol">04</span>RFP Intake</a>
+        <div class="sidebar-bottom">
+          <div class="region-label"><span class="status-dot"></span>Red activa</div>
+          <div class="sidebar-foot">12 clínicas <span>US + UK</span></div>
+        </div>
+      </aside>
+
+      <main class="main-content">
+        <header class="topbar">
+          <div class="breadcrumb">Directivo <span>/</span> KPIs Ejecutivos</div>
+          <span class="storage-label"><span class="storage-dot"></span>Datos del pipeline de reporting</span>
+        </header>
+
+        <section class="page-heading">
+          <div>
+            <p class="eyebrow">PANEL DE MANDO</p>
+            <h1>KPIs Ejecutivos</h1>
+            <p class="subheading">Indicadores clave de incidencias para Dra. Okonkwo, Claire Whitfield y el equipo directivo</p>
+          </div>
+          <div class="heading-actions">
+            <span class="period-badge" id="period-display">Período: —</span>
+            <button class="primary-button" id="refresh-button" type="button">⟳ Actualizar</button>
+          </div>
+        </section>
+
+        <!-- KPI: Volumen de incidencias por severidad -->
+        <section class="kpi-section" aria-labelledby="kpi-severity-title">
+          <h2 id="kpi-severity-title" class="kpi-heading">Volumen de incidencias por severidad</h2>
+          <p class="kpi-desc">Distribución de incidencias agrupadas por nivel de severidad — <strong>Dra. Okonkwo, Claire Whitfield</strong></p>
+          <div class="kpi-chart" id="chart-severity" aria-label="Gráfico de barras por severidad">
+            <div class="kpi-loading">Cargando...</div>
+          </div>
+        </section>
+
+        <!-- KPI: Volumen de incidencias por país -->
+        <section class="kpi-section" aria-labelledby="kpi-country-title">
+          <h2 id="kpi-country-title" class="kpi-heading">Volumen de incidencias por país</h2>
+          <p class="kpi-desc">Comparativa entre Estados Unidos y Reino Unido — <strong>Claire Whitfield</strong></p>
+          <div class="kpi-chart" id="chart-country" aria-label="Gráfico por país">
+            <div class="kpi-loading">Cargando...</div>
+          </div>
+        </section>
+
+        <!-- KPI: MTTR -->
+        <section class="kpi-section" aria-labelledby="kpi-mttr-title">
+          <h2 id="kpi-mttr-title" class="kpi-heading">Tiempo medio de resolución (MTTR)</h2>
+          <p class="kpi-desc">Promedio de horas desde creación hasta resolución, por severidad — <strong>Dra. Okonkwo, James Osei</strong></p>
+          <div class="kpi-chart" id="chart-mttr" aria-label="Gráfico MTTR">
+            <div class="kpi-loading">Cargando...</div>
+          </div>
+        </section>
+
+        <!-- KPI: Tasa de reincidencia -->
+        <section class="kpi-section" aria-labelledby="kpi-reopen-title">
+          <h2 id="kpi-reopen-title" class="kpi-heading">Tasa de reincidencia</h2>
+          <p class="kpi-desc">Proporción de incidencias que fueron reabiertas — <strong>Claire Whitfield</strong></p>
+          <div class="kpi-chart" id="chart-reopen" aria-label="Indicador de reincidencia">
+            <div class="kpi-loading">Cargando...</div>
+          </div>
+        </section>
+
+        <!-- KPI: Incidencias críticas abiertas -->
+        <section class="kpi-section" aria-labelledby="kpi-critical-title">
+          <h2 id="kpi-critical-title" class="kpi-heading">Incidencias críticas abiertas</h2>
+          <p class="kpi-desc">Incidencias de severidad Crítica que siguen sin resolver — <strong>Dra. Okonkwo (alerta)</strong></p>
+          <div class="kpi-chart" id="chart-critical" aria-label="Conteo de críticas abiertas">
+            <div class="kpi-loading">Cargando...</div>
+          </div>
+        </section>
+
+        <!-- KPI: Distribución por área responsable -->
+        <section class="kpi-section" aria-labelledby="kpi-area-title">
+          <h2 id="kpi-area-title" class="kpi-heading">Distribución por área responsable</h2>
+          <p class="kpi-desc">Incidencias agrupadas por el área que las gestiona — <strong>Diane Foster, James Osei</strong></p>
+          <div class="kpi-chart" id="chart-area" aria-label="Gráfico por área">
+            <div class="kpi-loading">Cargando...</div>
+          </div>
+        </section>
+
+        <!-- KPI: Tasa de cumplimiento de SLA -->
+        <section class="kpi-section" aria-labelledby="kpi-sla-title">
+          <h2 id="kpi-sla-title" class="kpi-heading">Tasa de cumplimiento de SLA</h2>
+          <p class="kpi-desc">Proporción de incidencias resueltas dentro del umbral SLA por severidad — <strong>Claire Whitfield</strong></p>
+          <div class="kpi-chart" id="chart-sla" aria-label="Indicador de cumplimiento SLA">
+            <div class="kpi-loading">Cargando...</div>
+          </div>
+        </section>
+
+        <!-- Tabla de detalle -->
+        <section class="kpi-section" aria-labelledby="detail-title">
+          <h2 id="detail-title" class="kpi-heading">Resumen del período</h2>
+          <p class="kpi-desc">Desglose completo de KPIs del período seleccionado</p>
+          <div class="table-wrap">
+            <table class="kpi-detail-table" id="detail-table">
+              <thead>
+                <tr>
+                  <th>KPI</th>
+                  <th>Valor</th>
+                  <th>Período</th>
+                  <th>Notas</th>
+                </tr>
+              </thead>
+              <tbody id="detail-rows">
+                <tr><td colspan="4" class="empty-state">Cargando...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </main>
+    </div>
+  </body>
+</html>
