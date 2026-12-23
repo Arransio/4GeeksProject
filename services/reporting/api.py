@@ -25,6 +25,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 # Import pipeline logic — NOT duplicated here
@@ -486,5 +487,10 @@ def create_reporting_app() -> FastAPI:
             )
 
         return response
+
+    # Mount the Reporting UI static files
+    reporting_ui = Path(__file__).resolve().parents[2] / "uis/backoffice/reporting"
+    if reporting_ui.is_dir():
+        app.mount("/", StaticFiles(directory=str(reporting_ui), html=True), name="reporting-ui")
 
     return app

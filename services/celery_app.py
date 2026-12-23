@@ -220,6 +220,73 @@ def run_pipeline_async(self: Task, triggered_by: str = "celery") -> Dict[str, An
         raise self.retry(exc=exc, countdown=min(10 * (2 ** self.request.retries), 90))
 
 
+@celery_app.task(
+    bind=True,
+    base=HealthCoreTask,
+    name="run_rfp_intake",
+    max_retries=3,
+    autoretry_for=(Exception,),
+    retry_backoff=True,
+    retry_backoff_max=90,
+    retry_jitter=True,
+)
+def run_rfp_intake(self: Task, ticket_id: str) -> Dict[str, Any]:
+    """Execute the RFP Intake pipeline as a Celery task.
+
+    Esta tarea se encola desde POST /rfp/upload y POST /rfp/tickets/{id}/reprocess.
+    El payload contiene solo el ticket_id; la tarea resuelve el ticket desde el store.
+    """
+    task_id = self.request.id
+    attempt = self.request.retries + 1 if self.request.retries else 1
+    start = time.time()
+
+    LOGGER.info(
+        "task=%s task_id=%s attempt=%d status=started ticket_id=%s",
+        "run_rfp_intake", task_id, attempt, ticket_id,
+    )
+
+    try:
+        from services.rfp_intake.db import create_rfp_store
+        from services.rfp_intake.models import Ticket
+        from data.pipelines.rfp_intake.graph import run_rfp_pipeline
+
+        store = create_rfp_store()
+        ticket = store.get_ticket(ticket_id)
+
+        if ticket is None:
+            raise ValueError(f"Ticket {ticket_id} no encontrado")
+
+        result = run_rfp_pipeline(
+            ticket=ticket,
+            pdf_path=ticket.raw_pdf_path,
+            store=store,
+            update_status=True,
+        )
+
+        duration = time.time() - start
+        LOGGER.info(
+            "task=%s task_id=%s attempt=%d status=completed ticket_id=%s "
+            "status=%s duration=%.2fs",
+            "run_rfp_intake", task_id, attempt, ticket_id,
+            result.ticket.status, duration,
+        )
+
+        return {
+            "ticket_id": ticket_id,
+            "status": result.ticket.status,
+            "duration_seconds": duration,
+        }
+
+    except Exception as exc:
+        duration = time.time() - start
+        LOGGER.error(
+            "task=%s task_id=%s attempt=%d status=failure ticket_id=%s "
+            "duration=%.2fs error=%s",
+            "run_rfp_intake", task_id, attempt, ticket_id, duration, exc,
+        )
+        raise self.retry(exc=exc, countdown=min(10 * (2 ** self.request.retries), 90))
+
+
 # ---------------------------------------------------------------------------
 # Signals observability
 # ---------------------------------------------------------------------------

@@ -18,7 +18,7 @@
 (function () {
   "use strict";
 
-  const REPORTING_API = "http://127.0.0.1:8766/reporting";
+  const REPORTING_API = "http://127.0.0.1:8767/reporting";
 
   // ── DOM refs ──
   const $ = (id) => document.getElementById(id);

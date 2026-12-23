@@ -1,0 +1,1 @@
+# data/pipelines/rfp_intake/ — Pipeline de admisión de RFPs (Hito 9, Parte 1)
