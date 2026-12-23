@@ -18,7 +18,7 @@ import logging
 import os
 import sqlite3
 import threading
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
 from urllib.request import Request as URLRequest, urlopen
 from urllib.error import HTTPError, URLError
@@ -145,6 +145,50 @@ class RFPStore:
         raise NotImplementedError
 
     def get_evaluations(self, ticket_id: str) -> List["EvaluationResult"]:
+        raise NotImplementedError
+
+    # ── Parte 3: Approval Requests ────────────────────────────────────────
+
+    def insert_approval_request(self, ticket_id: str, request: "ApprovalRequest") -> None:
+        raise NotImplementedError
+
+    def get_approval_requests(self, ticket_id: str) -> List["ApprovalRequest"]:
+        raise NotImplementedError
+
+    def update_approval_status(self, ticket_id: str, department_id: str,
+                                status: str, response_note: Optional[str] = None) -> None:
+        raise NotImplementedError
+
+    # ── Parte 3: Part3State (checkpointer) ─────────────────────────────────
+
+    def save_part3_state(self, ticket_id: str, state: "Part3State") -> None:
+        raise NotImplementedError
+
+    def get_part3_state(self, ticket_id: str) -> Optional["Part3State"]:
+        raise NotImplementedError
+
+    # ── Parte 3: Trazabilidad ──────────────────────────────────────────────
+
+    def insert_trazabilidad(self, ticket_id: str, entry: "TrazabilidadEntry") -> None:
+        raise NotImplementedError
+
+    def get_trazabilidad(self, ticket_id: str) -> List["TrazabilidadEntry"]:
+        raise NotImplementedError
+
+    # ── Parte 3: Conflict ──────────────────────────────────────────────────
+
+    def insert_conflict(self, ticket_id: str, conflict: "ConflictRecord") -> None:
+        raise NotImplementedError
+
+    def get_conflicts(self, ticket_id: str) -> List["ConflictRecord"]:
+        raise NotImplementedError
+
+    # ── Parte 3: Final Document ────────────────────────────────────────────
+
+    def save_final_document(self, ticket_id: str, document: "FinalDocument") -> None:
+        raise NotImplementedError
+
+    def get_final_document(self, ticket_id: str) -> Optional["FinalDocument"]:
         raise NotImplementedError
 
     def close(self) -> None:
@@ -276,6 +320,71 @@ class SQLiteRFPStore(RFPStore):
                 c.execute("CREATE INDEX idx_rfp_drafts_ticket ON rfp_drafts (ticket_id, department_id)")
             if "idx_rfp_evaluations_ticket" not in indexes:
                 c.execute("CREATE INDEX idx_rfp_evaluations_ticket ON rfp_evaluations (ticket_id, section_id)")
+
+            # ── Parte 3: Approval Requests ─────────────────────────────────
+            c.execute(
+                "CREATE TABLE IF NOT EXISTS rfp_approval_requests ("
+                "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                "  ticket_id TEXT NOT NULL REFERENCES rfp_tickets(ticket_id),"
+                "  department_id TEXT NOT NULL,"
+                "  draft_content TEXT NOT NULL,"
+                "  iteration INTEGER NOT NULL DEFAULT 0,"
+                "  approver_name TEXT NOT NULL,"
+                "  status TEXT NOT NULL DEFAULT 'pending',"
+                "  response_note TEXT,"
+                "  reviewed_at TEXT,"
+                "  created_at TEXT NOT NULL DEFAULT (datetime('now'))"
+                ")"
+            )
+            # ── Parte 3: Part3 State (checkpointer) ────────────────────────
+            c.execute(
+                "CREATE TABLE IF NOT EXISTS rfp_part3_state ("
+                "  ticket_id TEXT PRIMARY KEY REFERENCES rfp_tickets(ticket_id),"
+                "  state_json TEXT NOT NULL,"
+                "  created_at TEXT NOT NULL DEFAULT (datetime('now')),"
+                "  updated_at TEXT NOT NULL DEFAULT (datetime('now'))"
+                ")"
+            )
+            # ── Parte 3: Trazabilidad ──────────────────────────────────────
+            c.execute(
+                "CREATE TABLE IF NOT EXISTS rfp_trazabilidad ("
+                "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                "  ticket_id TEXT NOT NULL REFERENCES rfp_tickets(ticket_id),"
+                "  node_id TEXT NOT NULL,"
+                "  agent TEXT NOT NULL,"
+                "  input_summary TEXT,"
+                "  output_summary TEXT,"
+                "  timestamp TEXT NOT NULL"
+                ")"
+            )
+            # ── Parte 3: Conflict Records ──────────────────────────────────
+            c.execute(
+                "CREATE TABLE IF NOT EXISTS rfp_conflicts ("
+                "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                "  ticket_id TEXT NOT NULL REFERENCES rfp_tickets(ticket_id),"
+                "  conflict_type TEXT NOT NULL,"
+                "  departments TEXT NOT NULL,"
+                "  description TEXT,"
+                "  resolved_by TEXT NOT NULL,"
+                "  resolution TEXT,"
+                "  resolved_at TEXT"
+                ")"
+            )
+            # ── Parte 3: Final Document ────────────────────────────────────
+            c.execute(
+                "CREATE TABLE IF NOT EXISTS rfp_final_documents ("
+                "  ticket_id TEXT PRIMARY KEY REFERENCES rfp_tickets(ticket_id),"
+                "  content TEXT NOT NULL,"
+                "  approved_by TEXT NOT NULL DEFAULT '[]',"
+                "  conflicts_resolved TEXT NOT NULL DEFAULT '[]',"
+                "  generated_at TEXT NOT NULL DEFAULT (datetime('now'))"
+                ")"
+            )
+
+            if "idx_rfp_approvals_ticket" not in indexes:
+                c.execute("CREATE INDEX idx_rfp_approvals_ticket ON rfp_approval_requests (ticket_id, department_id)")
+            if "idx_rfp_trazabilidad_ticket" not in indexes:
+                c.execute("CREATE INDEX idx_rfp_trazabilidad_ticket ON rfp_trazabilidad (ticket_id)")
             c.commit()
 
     # ── Ticket CRUD ───────────────────────────────────────────────────────
@@ -535,6 +644,231 @@ class SQLiteRFPStore(RFPStore):
             ))
         return results
 
+    # ═════════════════════════════════════════════════════════════════════
+    # Parte 3 — Approval Requests
+    # ═════════════════════════════════════════════════════════════════════
+
+    def insert_approval_request(self, ticket_id: str, request: "ApprovalRequest") -> None:
+        with self._lock:
+            self._connection.execute(
+                """INSERT INTO rfp_approval_requests
+                   (ticket_id, department_id, draft_content, iteration,
+                    approver_name, status, response_note)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (ticket_id, request.department_id, request.draft_content,
+                 request.iteration, request.approver_name,
+                 request.status, request.response_note),
+            )
+            self._connection.commit()
+
+    def get_approval_requests(self, ticket_id: str) -> List["ApprovalRequest"]:
+        from .models import ApprovalRequest as _AR
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT * FROM rfp_approval_requests WHERE ticket_id = ? "
+                "ORDER BY department_id, created_at ASC",
+                (ticket_id,),
+            ).fetchall()
+        results: List[_AR] = []
+        for row in rows:
+            r = dict(row)
+            results.append(_AR(
+                department_id=r["department_id"],
+                draft_content=r["draft_content"],
+                iteration=r.get("iteration", 0),
+                approver_name=r.get("approver_name", ""),
+                status=r.get("status", "pending"),
+                response_note=r.get("response_note"),
+                reviewed_at=r.get("reviewed_at"),
+            ))
+        return results
+
+    def update_approval_status(self, ticket_id: str, department_id: str,
+                                status: str, response_note: Optional[str] = None) -> None:
+        with self._lock:
+            self._connection.execute(
+                """UPDATE rfp_approval_requests
+                   SET status=?, response_note=?, reviewed_at=datetime('now')
+                   WHERE ticket_id=? AND department_id=? AND status='pending'""",
+                (status, response_note, ticket_id, department_id),
+            )
+            self._connection.commit()
+
+    # ═════════════════════════════════════════════════════════════════════
+    # Parte 3 — Part3 State (checkpointer)
+    # ═════════════════════════════════════════════════════════════════════
+
+    def save_part3_state(self, ticket_id: str, state: "Part3State") -> None:
+        with self._lock:
+            existing = self._connection.execute(
+                "SELECT 1 FROM rfp_part3_state WHERE ticket_id = ?", (ticket_id,)
+            ).fetchone()
+            state_json = json.dumps({
+                "ticket_id": state.ticket_id,
+                "departments": state.departments,
+                "department_status": state.department_status,
+                "approval_requests": state.approval_requests,
+                "conflicts": state.conflicts,
+                "current_stage": state.current_stage,
+                "iteration_count": state.iteration_count,
+                "esperando_aprobacion_desde": state.esperando_aprobacion_desde,
+            }, default=_serialize)
+            if existing:
+                self._connection.execute(
+                    "UPDATE rfp_part3_state SET state_json=?, updated_at=datetime('now') "
+                    "WHERE ticket_id=?",
+                    (state_json, ticket_id),
+                )
+            else:
+                self._connection.execute(
+                    "INSERT INTO rfp_part3_state (ticket_id, state_json) VALUES (?, ?)",
+                    (ticket_id, state_json),
+                )
+            self._connection.commit()
+
+    def get_part3_state(self, ticket_id: str) -> Optional["Part3State"]:
+        from .models import Part3State as _S
+        with self._lock:
+            row = self._connection.execute(
+                "SELECT * FROM rfp_part3_state WHERE ticket_id = ?", (ticket_id,)
+            ).fetchone()
+        if not row:
+            return None
+        r = dict(row)
+        state_data = json.loads(r["state_json"])
+        return _S(
+            ticket_id=state_data.get("ticket_id", ticket_id),
+            departments=state_data.get("departments", []),
+            department_status=state_data.get("department_status", {}),
+            approval_requests=state_data.get("approval_requests", []),
+            conflicts=state_data.get("conflicts", []),
+            current_stage=state_data.get("current_stage", "pendiente"),
+            iteration_count=state_data.get("iteration_count", 0),
+            esperando_aprobacion_desde=state_data.get("esperando_aprobacion_desde"),
+            created_at=r.get("created_at"),
+            updated_at=r.get("updated_at"),
+        )
+
+    # ═════════════════════════════════════════════════════════════════════
+    # Parte 3 — Trazabilidad
+    # ═════════════════════════════════════════════════════════════════════
+
+    def insert_trazabilidad(self, ticket_id: str, entry: "TrazabilidadEntry") -> None:
+        with self._lock:
+            self._connection.execute(
+                """INSERT INTO rfp_trazabilidad
+                   (ticket_id, node_id, agent, input_summary, output_summary, timestamp)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (ticket_id, entry.node_id, entry.agent,
+                 entry.input_summary, entry.output_summary,
+                 entry.timestamp),
+            )
+            self._connection.commit()
+
+    def get_trazabilidad(self, ticket_id: str) -> List["TrazabilidadEntry"]:
+        from .models import TrazabilidadEntry as _TE
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT * FROM rfp_trazabilidad WHERE ticket_id = ? ORDER BY timestamp ASC",
+                (ticket_id,),
+            ).fetchall()
+        results: List[_TE] = []
+        for row in rows:
+            r = dict(row)
+            results.append(_TE(
+                node_id=r["node_id"],
+                agent=r["agent"],
+                input_summary=r.get("input_summary", ""),
+                output_summary=r.get("output_summary", ""),
+                timestamp=r["timestamp"],
+            ))
+        return results
+
+    # ═════════════════════════════════════════════════════════════════════
+    # Parte 3 — Conflict Records
+    # ═════════════════════════════════════════════════════════════════════
+
+    def insert_conflict(self, ticket_id: str, conflict: "ConflictRecord") -> None:
+        with self._lock:
+            self._connection.execute(
+                """INSERT INTO rfp_conflicts
+                   (ticket_id, conflict_type, departments, description,
+                    resolved_by, resolution, resolved_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (ticket_id, conflict.conflict_type,
+                 json.dumps(conflict.departments),
+                 conflict.description, conflict.resolved_by,
+                 conflict.resolution, conflict.resolved_at),
+            )
+            self._connection.commit()
+
+    def get_conflicts(self, ticket_id: str) -> List["ConflictRecord"]:
+        from .models import ConflictRecord as _CR
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT * FROM rfp_conflicts WHERE ticket_id = ? ORDER BY resolved_at ASC",
+                (ticket_id,),
+            ).fetchall()
+        results: List[_CR] = []
+        for row in rows:
+            r = dict(row)
+            results.append(_CR(
+                conflict_type=r["conflict_type"],
+                departments=json.loads(r.get("departments", "[]")),
+                description=r.get("description", ""),
+                resolved_by=r.get("resolved_by", ""),
+                resolution=r.get("resolution", ""),
+                resolved_at=r.get("resolved_at"),
+            ))
+        return results
+
+    # ═════════════════════════════════════════════════════════════════════
+    # Parte 3 — Final Document
+    # ═════════════════════════════════════════════════════════════════════
+
+    def save_final_document(self, ticket_id: str, document: "FinalDocument") -> None:
+        with self._lock:
+            existing = self._connection.execute(
+                "SELECT 1 FROM rfp_final_documents WHERE ticket_id = ?", (ticket_id,)
+            ).fetchone()
+            if existing:
+                self._connection.execute(
+                    """UPDATE rfp_final_documents
+                       SET content=?, approved_by=?, conflicts_resolved=?, generated_at=datetime('now')
+                       WHERE ticket_id=?""",
+                    (document.content,
+                     json.dumps(document.approved_by),
+                     json.dumps(document.conflicts_resolved),
+                     ticket_id),
+                )
+            else:
+                self._connection.execute(
+                    """INSERT INTO rfp_final_documents
+                       (ticket_id, content, approved_by, conflicts_resolved)
+                       VALUES (?, ?, ?, ?)""",
+                    (ticket_id, document.content,
+                     json.dumps(document.approved_by),
+                     json.dumps(document.conflicts_resolved)),
+                )
+            self._connection.commit()
+
+    def get_final_document(self, ticket_id: str) -> Optional["FinalDocument"]:
+        from .models import FinalDocument as _FD
+        with self._lock:
+            row = self._connection.execute(
+                "SELECT * FROM rfp_final_documents WHERE ticket_id = ?", (ticket_id,)
+            ).fetchone()
+        if not row:
+            return None
+        r = dict(row)
+        return _FD(
+            ticket_id=r["ticket_id"],
+            content=r["content"],
+            approved_by=json.loads(r.get("approved_by", "[]")),
+            conflicts_resolved=json.loads(r.get("conflicts_resolved", "[]")),
+            generated_at=r.get("generated_at"),
+        )
+
     def close(self) -> None:
         self._connection.close()
 
@@ -775,6 +1109,187 @@ class SupabaseRFPStore(RFPStore):
                 evaluated_at=r.get("evaluated_at"),
             ))
         return evals
+
+    # ═════════════════════════════════════════════════════════════════════
+    # Parte 3 — Approval Requests (Supabase)
+    # ═════════════════════════════════════════════════════════════════════
+
+    def insert_approval_request(self, ticket_id: str, request: "ApprovalRequest") -> None:
+        data = {
+            "ticket_id": ticket_id,
+            "department_id": request.department_id,
+            "draft_content": request.draft_content,
+            "iteration": request.iteration,
+            "approver_name": request.approver_name,
+            "status": request.status,
+            "response_note": request.response_note,
+        }
+        self._request("POST", "rfp_approval_requests", data)
+
+    def get_approval_requests(self, ticket_id: str) -> List["ApprovalRequest"]:
+        from .models import ApprovalRequest as _AR
+        result = self._request(
+            "GET", "rfp_approval_requests",
+            params={"ticket_id": f"eq.{ticket_id}", "order": "department_id.asc"},
+        )
+        results: List[_AR] = []
+        for r in result or []:
+            results.append(_AR(
+                department_id=r["department_id"],
+                draft_content=r["draft_content"],
+                iteration=r.get("iteration", 0),
+                approver_name=r.get("approver_name", ""),
+                status=r.get("status", "pending"),
+                response_note=r.get("response_note"),
+                reviewed_at=r.get("reviewed_at"),
+            ))
+        return results
+
+    def update_approval_status(self, ticket_id: str, department_id: str,
+                                status: str, response_note: Optional[str] = None) -> None:
+        data = {"status": status, "response_note": response_note, "reviewed_at": datetime.now(timezone.utc).isoformat()}
+        data = {k: v for k, v in data.items() if v is not None}
+        self._request("PATCH", "rfp_approval_requests", data,
+                      params={"ticket_id": f"eq.{ticket_id}", "department_id": f"eq.{department_id}", "status": "eq.pending"})
+
+    # ═════════════════════════════════════════════════════════════════════
+    # Parte 3 — Part3 State (Supabase)
+    # ═════════════════════════════════════════════════════════════════════
+
+    def save_part3_state(self, ticket_id: str, state: "Part3State") -> None:
+        state_json = json.dumps({
+            "ticket_id": state.ticket_id,
+            "departments": state.departments,
+            "department_status": state.department_status,
+            "approval_requests": state.approval_requests,
+            "conflicts": state.conflicts,
+            "current_stage": state.current_stage,
+            "iteration_count": state.iteration_count,
+            "esperando_aprobacion_desde": state.esperando_aprobacion_desde,
+        }, default=_serialize)
+        data = {"ticket_id": ticket_id, "state_json": state_json}
+        self._request("POST", "rfp_part3_state", data,
+                      params={"on_conflict": "ticket_id"})
+
+    def get_part3_state(self, ticket_id: str) -> Optional["Part3State"]:
+        from .models import Part3State as _S
+        result = self._request(
+            "GET", "rfp_part3_state",
+            params={"ticket_id": f"eq.{ticket_id}", "limit": "1"},
+        )
+        if not result:
+            return None
+        r = result[0]
+        state_data = json.loads(r["state_json"])
+        return _S(
+            ticket_id=state_data.get("ticket_id", ticket_id),
+            departments=state_data.get("departments", []),
+            department_status=state_data.get("department_status", {}),
+            approval_requests=state_data.get("approval_requests", []),
+            conflicts=state_data.get("conflicts", []),
+            current_stage=state_data.get("current_stage", "pendiente"),
+            iteration_count=state_data.get("iteration_count", 0),
+            esperando_aprobacion_desde=state_data.get("esperando_aprobacion_desde"),
+            created_at=r.get("created_at"),
+            updated_at=r.get("updated_at"),
+        )
+
+    # ═════════════════════════════════════════════════════════════════════
+    # Parte 3 — Trazabilidad (Supabase)
+    # ═════════════════════════════════════════════════════════════════════
+
+    def insert_trazabilidad(self, ticket_id: str, entry: "TrazabilidadEntry") -> None:
+        data = {
+            "ticket_id": ticket_id,
+            "node_id": entry.node_id,
+            "agent": entry.agent,
+            "input_summary": entry.input_summary,
+            "output_summary": entry.output_summary,
+            "timestamp": entry.timestamp,
+        }
+        self._request("POST", "rfp_trazabilidad", data)
+
+    def get_trazabilidad(self, ticket_id: str) -> List["TrazabilidadEntry"]:
+        from .models import TrazabilidadEntry as _TE
+        result = self._request(
+            "GET", "rfp_trazabilidad",
+            params={"ticket_id": f"eq.{ticket_id}", "order": "timestamp.asc"},
+        )
+        results: List[_TE] = []
+        for r in result or []:
+            results.append(_TE(
+                node_id=r["node_id"],
+                agent=r["agent"],
+                input_summary=r.get("input_summary", ""),
+                output_summary=r.get("output_summary", ""),
+                timestamp=r["timestamp"],
+            ))
+        return results
+
+    # ═════════════════════════════════════════════════════════════════════
+    # Parte 3 — Conflict Records (Supabase)
+    # ═════════════════════════════════════════════════════════════════════
+
+    def insert_conflict(self, ticket_id: str, conflict: "ConflictRecord") -> None:
+        data = {
+            "ticket_id": ticket_id,
+            "conflict_type": conflict.conflict_type,
+            "departments": json.dumps(conflict.departments),
+            "description": conflict.description,
+            "resolved_by": conflict.resolved_by,
+            "resolution": conflict.resolution,
+            "resolved_at": conflict.resolved_at,
+        }
+        self._request("POST", "rfp_conflicts", data)
+
+    def get_conflicts(self, ticket_id: str) -> List["ConflictRecord"]:
+        from .models import ConflictRecord as _CR
+        result = self._request(
+            "GET", "rfp_conflicts",
+            params={"ticket_id": f"eq.{ticket_id}", "order": "resolved_at.asc"},
+        )
+        results: List[_CR] = []
+        for r in result or []:
+            results.append(_CR(
+                conflict_type=r["conflict_type"],
+                departments=json.loads(r.get("departments", "[]")),
+                description=r.get("description", ""),
+                resolved_by=r.get("resolved_by", ""),
+                resolution=r.get("resolution", ""),
+                resolved_at=r.get("resolved_at"),
+            ))
+        return results
+
+    # ═════════════════════════════════════════════════════════════════════
+    # Parte 3 — Final Document (Supabase)
+    # ═════════════════════════════════════════════════════════════════════
+
+    def save_final_document(self, ticket_id: str, document: "FinalDocument") -> None:
+        data = {
+            "ticket_id": ticket_id,
+            "content": document.content,
+            "approved_by": json.dumps(document.approved_by),
+            "conflicts_resolved": json.dumps(document.conflicts_resolved),
+        }
+        self._request("POST", "rfp_final_documents", data,
+                      params={"on_conflict": "ticket_id"})
+
+    def get_final_document(self, ticket_id: str) -> Optional["FinalDocument"]:
+        from .models import FinalDocument as _FD
+        result = self._request(
+            "GET", "rfp_final_documents",
+            params={"ticket_id": f"eq.{ticket_id}", "limit": "1"},
+        )
+        if not result:
+            return None
+        r = result[0]
+        return _FD(
+            ticket_id=r["ticket_id"],
+            content=r["content"],
+            approved_by=json.loads(r.get("approved_by", "[]")),
+            conflicts_resolved=json.loads(r.get("conflicts_resolved", "[]")),
+            generated_at=r.get("generated_at"),
+        )
 
     def close(self) -> None:
         pass

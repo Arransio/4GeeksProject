@@ -194,7 +194,7 @@ def create_rfp_router(store: Optional[RFPStore] = None) -> APIRouter:
 
     @router.get("/tickets", response_model=List[TicketResponse])
     def list_tickets(
-        status: Optional[str] = Query(None, regex="^(analizando|descartado|analisis_completo)$"),
+        status: Optional[str] = Query(None, regex="^(analizando|descartado|analisis_completo|generando_borrador|en_evaluacion|needs_human_review|borrador_completo|esperando_aprobacion|terminado)$"),
         limit: int = Query(50, ge=1, le=200),
         offset: int = Query(0, ge=0),
     ):
@@ -375,6 +375,261 @@ def create_rfp_router(store: Optional[RFPStore] = None) -> APIRouter:
                 evaluated_at=_str(e.evaluated_at),
             )
             for e in evals
+        ]
+
+    # ═══════════════════════════════════════════════════════════════════════
+    # Parte 3 — Aprobación humana (HITL)
+    # ═══════════════════════════════════════════════════════════════════════
+
+    # ── POST /rfp/tickets/{ticket_id}/approval ─────────────────────────────
+
+    @router.post("/tickets/{ticket_id}/approval", status_code=202)
+    def start_approval_pipeline(ticket_id: str):
+        """Inicia el pipeline de aprobación humana (Parte 3).
+
+        Requiere que el ticket tenga borradores de la Parte 2.
+        Crea solicitudes de aprobación para cada departamento.
+        """
+        ticket = store.get_ticket(ticket_id)
+        if ticket is None:
+            raise HTTPException(status_code=404, detail="Ticket no encontrado")
+
+        valid_statuses = ("borrador_completo", "needs_human_review", "esperando_aprobacion")
+        if ticket.status not in valid_statuses:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Estado inválido: '{ticket.status}'. "
+                       f"Se requiere uno de: {', '.join(valid_statuses)}",
+            )
+
+        try:
+            from data.pipelines.rfp_intake.graph_part3 import run_approval_pipeline
+
+            state = run_approval_pipeline(
+                ticket_id=ticket_id,
+                store=store,
+                update_status=True,
+            )
+
+            pending = sum(1 for s in state.department_status.values() if s in ("pending", "awaiting_approval"))
+
+            return {
+                "ticket_id": ticket_id,
+                "status": store.get_ticket(ticket_id).status if store.get_ticket(ticket_id) else "esperando_aprobacion",
+                "stage": state.current_stage,
+                "pending_approvals": pending,
+                "message": f"Pipeline de aprobación iniciado. {pending} departamento(s) esperando aprobación.",
+            }
+        except Exception as exc:
+            LOGGER.exception("Error al iniciar Parte 3 para ticket %s", ticket_id)
+            raise HTTPException(status_code=500, detail=f"Error: {str(exc)}")
+
+    # ── POST /rfp/tickets/{ticket_id}/approval/{department_id} ─────────────
+
+    class ApprovalResponse(BaseModel):
+        status: str  # approved | rejected | changes_requested
+        response_note: Optional[str] = None
+
+    @router.post("/tickets/{ticket_id}/approval/{department_id}")
+    def respond_approval(ticket_id: str, department_id: str, body: ApprovalResponse):
+        """Registra la respuesta de un aprobador humano.
+
+        Args:
+            status: 'approved' | 'rejected' | 'changes_requested'
+            response_note: Nota opcional del aprobador.
+        """
+        if department_id not in ("revenue", "clinical", "compliance"):
+            raise HTTPException(status_code=400, detail=f"Departamento inválido: {department_id}")
+
+        ticket = store.get_ticket(ticket_id)
+        if ticket is None:
+            raise HTTPException(status_code=404, detail="Ticket no encontrado")
+
+        try:
+            from data.pipelines.rfp_intake.graph_part3 import process_approval_response
+
+            state = process_approval_response(
+                ticket_id=ticket_id,
+                department_id=department_id,
+                status=body.status,
+                response_note=body.response_note,
+                store=store,
+            )
+
+            # Verificar si todas las aprobaciones están completas
+            all_approved = all(
+                s == "approved" for s in state.department_status.values()
+            )
+
+            if all_approved and state.current_stage != "terminado":
+                # Avanzar pipeline
+                from data.pipelines.rfp_intake.graph_part3 import resume_approval_pipeline
+                state = resume_approval_pipeline(ticket_id, store)
+
+            current_ticket = store.get_ticket(ticket_id)
+            return {
+                "ticket_id": ticket_id,
+                "department_id": department_id,
+                "approval_status": body.status,
+                "ticket_status": current_ticket.status if current_ticket else "unknown",
+                "stage": state.current_stage,
+                "department_status": state.department_status,
+                "message": f"Departamento {department_id} → {body.status}.",
+            }
+        except Exception as exc:
+            LOGGER.exception("Error al procesar aprobación para ticket %s", ticket_id)
+            raise HTTPException(status_code=500, detail=f"Error: {str(exc)}")
+
+    # ── POST /rfp/tickets/{ticket_id}/resume ────────────────────────────────
+
+    @router.post("/tickets/{ticket_id}/resume", status_code=202)
+    def resume_approval(ticket_id: str):
+        """Reanuda el pipeline de aprobación desde el último checkpoint.
+
+        Útil después de que todas las aprobaciones pendientes se han respondido.
+        """
+        ticket = store.get_ticket(ticket_id)
+        if ticket is None:
+            raise HTTPException(status_code=404, detail="Ticket no encontrado")
+
+        try:
+            from data.pipelines.rfp_intake.graph_part3 import resume_approval_pipeline
+
+            state = resume_approval_pipeline(
+                ticket_id=ticket_id,
+                store=store,
+                update_status=True,
+            )
+
+            current_ticket = store.get_ticket(ticket_id)
+            return {
+                "ticket_id": ticket_id,
+                "status": current_ticket.status if current_ticket else "unknown",
+                "stage": state.current_stage,
+                "department_status": state.department_status,
+                "conflicts": len(state.conflicts),
+                "message": f"Pipeline reanudado. Estado: {state.current_stage}.",
+            }
+        except Exception as exc:
+            LOGGER.exception("Error al reanudar pipeline para ticket %s", ticket_id)
+            raise HTTPException(status_code=500, detail=f"Error: {str(exc)}")
+
+    # ── GET /rfp/tickets/{ticket_id}/approvals ──────────────────────────────
+
+    class ApprovalRequestResponse(BaseModel):
+        department_id: str
+        draft_content: str
+        iteration: int
+        approver_name: str
+        status: str
+        response_note: Optional[str] = None
+        reviewed_at: Optional[str] = None
+
+    @router.get("/tickets/{ticket_id}/approvals", response_model=List[ApprovalRequestResponse])
+    def get_approval_requests(ticket_id: str):
+        """Obtiene las solicitudes de aprobación de un ticket (Parte 3)."""
+        ticket = store.get_ticket(ticket_id)
+        if ticket is None:
+            raise HTTPException(status_code=404, detail="Ticket no encontrado")
+
+        requests = store.get_approval_requests(ticket_id)
+        return [
+            ApprovalRequestResponse(
+                department_id=r.department_id,
+                draft_content=r.draft_content,
+                iteration=r.iteration,
+                approver_name=r.approver_name,
+                status=r.status,
+                response_note=r.response_note,
+                reviewed_at=_str(r.reviewed_at),
+            )
+            for r in requests
+        ]
+
+    # ── GET /rfp/tickets/{ticket_id}/final-document ─────────────────────────
+
+    class FinalDocumentResponse(BaseModel):
+        ticket_id: str
+        content: str
+        approved_by: List[dict] = []
+        conflicts_resolved: List[dict] = []
+        generated_at: Optional[str] = None
+
+    @router.get("/tickets/{ticket_id}/final-document", response_model=Optional[FinalDocumentResponse])
+    def get_final_document(ticket_id: str):
+        """Obtiene el documento final de la propuesta (Parte 3)."""
+        ticket = store.get_ticket(ticket_id)
+        if ticket is None:
+            raise HTTPException(status_code=404, detail="Ticket no encontrado")
+
+        doc = store.get_final_document(ticket_id)
+        if doc is None:
+            raise HTTPException(status_code=404, detail="Documento final no disponible. Complete la Parte 3 primero.")
+
+        return FinalDocumentResponse(
+            ticket_id=doc.ticket_id,
+            content=doc.content,
+            approved_by=doc.approved_by,
+            conflicts_resolved=doc.conflicts_resolved,
+            generated_at=doc.generated_at,
+        )
+
+    # ── GET /rfp/tickets/{ticket_id}/trazabilidad ──────────────────────────
+
+    class TrazabilidadResponse(BaseModel):
+        node_id: str
+        agent: str
+        input_summary: str
+        output_summary: str
+        timestamp: str
+
+    @router.get("/tickets/{ticket_id}/trazabilidad", response_model=List[TrazabilidadResponse])
+    def get_trazabilidad(ticket_id: str):
+        """Obtiene el registro de trazabilidad de la ejecución del pipeline."""
+        ticket = store.get_ticket(ticket_id)
+        if ticket is None:
+            raise HTTPException(status_code=404, detail="Ticket no encontrado")
+
+        entries = store.get_trazabilidad(ticket_id)
+        return [
+            TrazabilidadResponse(
+                node_id=e.node_id,
+                agent=e.agent,
+                input_summary=e.input_summary,
+                output_summary=e.output_summary,
+                timestamp=e.timestamp,
+            )
+            for e in entries
+        ]
+
+    # ── GET /rfp/tickets/{ticket_id}/conflicts ──────────────────────────────
+
+    class ConflictResponse(BaseModel):
+        conflict_type: str
+        departments: List[str]
+        description: str
+        resolved_by: str
+        resolution: str
+        resolved_at: Optional[str] = None
+
+    @router.get("/tickets/{ticket_id}/conflicts", response_model=List[ConflictResponse])
+    def get_conflicts(ticket_id: str):
+        """Obtiene los conflictos detectados y resueltos en la Parte 3."""
+        ticket = store.get_ticket(ticket_id)
+        if ticket is None:
+            raise HTTPException(status_code=404, detail="Ticket no encontrado")
+
+        conflicts = store.get_conflicts(ticket_id)
+        return [
+            ConflictResponse(
+                conflict_type=c.conflict_type,
+                departments=c.departments,
+                description=c.description,
+                resolved_by=c.resolved_by,
+                resolution=c.resolution,
+                resolved_at=c.resolved_at,
+            )
+            for c in conflicts
         ]
 
     return router

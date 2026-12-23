@@ -357,6 +357,70 @@ def run_rfp_intake_part2(self: Task, ticket_id: str) -> Dict[str, Any]:
         raise self.retry(exc=exc, countdown=min(10 * (2 ** self.request.retries), 90))
 
 
+# ── run_rfp_intake_part3 ──────────────────────────────────────────────────────
+
+
+@celery_app.task(
+    bind=True,
+    base=HealthCoreTask,
+    name="run_rfp_intake_part3",
+    max_retries=3,
+    autoretry_for=(Exception,),
+    retry_backoff=True,
+    retry_backoff_max=90,
+    retry_jitter=True,
+)
+def run_rfp_intake_part3(self: Task, ticket_id: str) -> Dict[str, Any]:
+    """Ejecuta la Parte 3 del pipeline RFP Intake (aprobación humana).
+
+    Crea solicitudes de aprobación para cada departamento y persiste
+    el estado via checkpointer. El pipeline se queda en espera hasta
+    que los aprobadores respondan via API.
+    """
+    task_id = self.request.id
+    attempt = self.request.retries + 1 if self.request.retries else 1
+    start = time.time()
+
+    LOGGER.info(
+        "task=%s task_id=%s attempt=%d status=started ticket_id=%s",
+        "run_rfp_intake_part3", task_id, attempt, ticket_id,
+    )
+
+    try:
+        from services.rfp_intake.db import create_rfp_store
+        from data.pipelines.rfp_intake.graph_part3 import run_approval_pipeline
+
+        store = create_rfp_store()
+        state = run_approval_pipeline(ticket_id, store, update_status=True)
+
+        duration = time.time() - start
+        pending = sum(1 for s in state.department_status.values()
+                      if s in ("pending", "awaiting_approval"))
+
+        LOGGER.info(
+            "task=%s task_id=%s attempt=%d status=success ticket_id=%s "
+            "duration=%.2fs stage=%s pending=%d",
+            "run_rfp_intake_part3", task_id, attempt, ticket_id,
+            duration, state.current_stage, pending,
+        )
+
+        store.close()
+        return {
+            "ticket_id": ticket_id,
+            "stage": state.current_stage,
+            "pending_approvals": pending,
+            "duration_seconds": duration,
+        }
+    except Exception as exc:
+        duration = time.time() - start
+        LOGGER.error(
+            "task=%s task_id=%s attempt=%d status=failure ticket_id=%s "
+            "duration=%.2fs error=%s",
+            "run_rfp_intake_part3", task_id, attempt, ticket_id, duration, exc,
+        )
+        raise self.retry(exc=exc, countdown=min(10 * (2 ** self.request.retries), 90))
+
+
 # ---------------------------------------------------------------------------
 # Signals observability
 # ---------------------------------------------------------------------------

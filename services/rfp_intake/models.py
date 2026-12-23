@@ -30,11 +30,15 @@ class Ticket:
       descartado            → el clasificador determinó que no es una RFP válida
       analisis_completo     → análisis terminado, listo para handoff (Parte 2)
 
-    Estados Parte 2 (se agregan):
+    Estados Parte 2:
       generando_borrador    → generando borradores por departamento
       en_evaluacion         → ciclo generador-evaluador en curso
       needs_human_review    → agotó iteraciones, requiere revisión manual
       borrador_completo     → todas las secciones aprobaron evaluación
+
+    Estados Parte 3:
+      esperando_aprobacion  → esperando respuesta humana (HITL)
+      terminado             → documento final generado y aprobado
     """
     ticket_id: str = ""
     rfp_id: str = ""
@@ -262,3 +266,122 @@ class Part2Handoff:
     departments: List[dict] = field(default_factory=list)
     needs_human_review: bool = False
     completed_at: Optional[datetime] = None
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Parte 3 — Aprobación humana, árbitro y documento final
+# ═══════════════════════════════════════════════════════════════════════════════
+
+# Aprobadores por departamento (desde CONTEXT.es.md)
+APPROVERS = {
+    "revenue": "Tom Callahan",       # Revenue Cycle & Billing
+    "clinical": "Dr. Marcus Reid",   # Clinical Operations
+    "compliance": "Claire Whitfield", # Compliance & Data Governance
+}
+
+# Árbitro fijo — CEO / Directora Ejecutiva
+ARBITER_NAME = "Dra. Sandra Okonkwo"
+
+# Triggers de conflicto — cuando dos departamentos tienen posiciones encontradas
+CONFLICT_TRIGGERS = [
+    "budget_vs_staffing",       # Revenue (budget) vs Clinical (staff needs)
+    "compliance_vs_operations", # Compliance (restrictions) vs Clinical (operational needs)
+    "budget_vs_compliance",     # Revenue (cost) vs Compliance (required investments)
+]
+
+
+@dataclass
+class ApprovalRequest:
+    """Solicitud de aprobación de un borrador departamental.
+
+    Attributes:
+        department_id:     Departamento a aprobar (revenue|clinical|compliance)
+        draft_content:     Contenido del borrador a aprobar
+        iteration:         Iteración del borrador
+        approver_name:     Nombre del aprobador designado
+        status:            pending | approved | rejected | changes_requested
+        response_note:     Nota del aprobador (razón de rechazo o solicitud de cambios)
+        reviewed_at:       Cuándo se revisó
+    """
+    department_id: str
+    draft_content: str
+    iteration: int = 0
+    approver_name: str = ""
+    status: str = "pending"  # pending | approved | rejected | changes_requested
+    response_note: Optional[str] = None
+    reviewed_at: Optional[datetime] = None
+
+
+@dataclass
+class Part3State:
+    """Estado del pipeline de Parte 3, persistido vía checkpointer.
+
+    Se almacena como JSON en la tabla rfp_part3_state.
+
+    Attributes:
+        ticket_id:            ID del ticket
+        departments:          Lista de departamentos involucrados
+        department_status:    Estado por departamento (pending|awaiting_approval|approved|conflict|finalized)
+        approval_requests:    Solicitudes de aprobación generadas
+        conflicts:            Conflictos detectados entre departamentos
+        current_stage:        En qué etapa está el pipeline
+        iteration_count:      Contador de iteraciones totales
+        esperando_aprobacion_desde: Timestamp desde que entró en espera
+    """
+    ticket_id: str
+    departments: List[str] = field(default_factory=lambda: list(DEPARTMENTS_PART2))
+    department_status: dict = field(default_factory=dict)
+    approval_requests: List[dict] = field(default_factory=list)
+    conflicts: List[dict] = field(default_factory=list)
+    current_stage: str = "pendiente"  # pendiente | esperando_aprobacion | arbitraje | finalizando | terminado
+    iteration_count: int = 0
+    esperando_aprobacion_desde: Optional[str] = None
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+@dataclass
+class TrazabilidadEntry:
+    """Registro de trazabilidad de una ejecución de nodo.
+
+    Cada nodo del pipeline (generar, evaluar, aprobar, arbitrar, finalizar)
+    registra un entry con esta estructura.
+    """
+    node_id: str
+    agent: str  # Qué agente/nodo ejecutó
+    input_summary: str  # Resumen del input
+    output_summary: str  # Resumen del output
+    timestamp: str  # ISO timestamp
+
+
+@dataclass
+class ConflictRecord:
+    """Registro de un conflicto entre departamentos.
+
+    Attributes:
+        conflict_type:  Tipo de conflicto (budget_vs_staffing, compliance_vs_operations, etc.)
+        departments:    Departamentos involucrados
+        description:    Descripción del conflicto
+        resolved_by:    Árbitro que resolvió (ARBITER_NAME)
+        resolution:     Decisión del árbitro
+        resolved_at:    Timestamp de resolución
+    """
+    conflict_type: str
+    departments: List[str]
+    description: str
+    resolved_by: str = ARBITER_NAME
+    resolution: str = ""
+    resolved_at: Optional[str] = None
+
+
+@dataclass
+class FinalDocument:
+    """Documento final consolidado de la propuesta.
+
+    Se genera cuando todos los departamentos han aprobado.
+    """
+    ticket_id: str
+    content: str  # Documento completo en markdown
+    approved_by: List[dict] = field(default_factory=list)  # [{department, approver, approved_at}]
+    conflicts_resolved: List[dict] = field(default_factory=list)
+    generated_at: Optional[str] = None
