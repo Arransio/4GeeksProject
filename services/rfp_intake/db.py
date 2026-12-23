@@ -131,6 +131,22 @@ class RFPStore:
                      status: Optional[str] = None) -> List[Ticket]:
         raise NotImplementedError
 
+    # ── Parte 2: Drafts ───────────────────────────────────────────────────
+
+    def insert_draft(self, ticket_id: str, draft: "Draft") -> None:
+        raise NotImplementedError
+
+    def get_drafts(self, ticket_id: str) -> List["Draft"]:
+        raise NotImplementedError
+
+    # ── Parte 2: Evaluation Results ─────────────────────────────────────────
+
+    def insert_evaluation(self, ticket_id: str, evaluation: "EvaluationResult") -> None:
+        raise NotImplementedError
+
+    def get_evaluations(self, ticket_id: str) -> List["EvaluationResult"]:
+        raise NotImplementedError
+
     def close(self) -> None:
         pass
 
@@ -215,6 +231,38 @@ class SQLiteRFPStore(RFPStore):
                 "  failed_at TEXT NOT NULL DEFAULT (datetime('now'))"
                 ")"
             )
+            # ── Parte 2: Drafts ──────────────────────────────────────────────
+            c.execute(
+                "CREATE TABLE IF NOT EXISTS rfp_drafts ("
+                "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                "  ticket_id TEXT NOT NULL REFERENCES rfp_tickets(ticket_id),"
+                "  department_id TEXT NOT NULL,"
+                "  content TEXT NOT NULL,"
+                "  iteration INTEGER NOT NULL DEFAULT 0,"
+                "  section_format TEXT NOT NULL DEFAULT 'markdown',"
+                "  generator_feedback TEXT,"
+                "  created_at TEXT NOT NULL DEFAULT (datetime('now'))"
+                ")"
+            )
+            # ── Parte 2: Evaluation Results ──────────────────────────────────
+            c.execute(
+                "CREATE TABLE IF NOT EXISTS rfp_evaluations ("
+                "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                "  ticket_id TEXT NOT NULL REFERENCES rfp_tickets(ticket_id),"
+                "  section_id TEXT NOT NULL,"
+                "  overall_pass INTEGER NOT NULL DEFAULT 0,"
+                "  readability_pass INTEGER NOT NULL DEFAULT 0,"
+                "  readability_score REAL DEFAULT 0.0,"
+                "  readability_details TEXT,"
+                "  relevance_pass INTEGER NOT NULL DEFAULT 0,"
+                "  relevance_missing_aspects TEXT,"
+                "  compliance_pass INTEGER NOT NULL DEFAULT 0,"
+                "  compliance_rule_ids TEXT,"
+                "  compliance_violations TEXT,"
+                "  feedback_for_generator TEXT,"
+                "  evaluated_at TEXT NOT NULL DEFAULT (datetime('now'))"
+                ")"
+            )
             indexes = [r["name"] for r in c.execute(
                 "SELECT name FROM sqlite_master WHERE type='index'"
             ).fetchall()]
@@ -224,6 +272,10 @@ class SQLiteRFPStore(RFPStore):
                 c.execute("CREATE INDEX idx_rfp_sections_ticket ON rfp_department_sections (ticket_id)")
             if "idx_rfp_flags_ticket" not in indexes:
                 c.execute("CREATE INDEX idx_rfp_flags_ticket ON rfp_compliance_flags (ticket_id)")
+            if "idx_rfp_drafts_ticket" not in indexes:
+                c.execute("CREATE INDEX idx_rfp_drafts_ticket ON rfp_drafts (ticket_id, department_id)")
+            if "idx_rfp_evaluations_ticket" not in indexes:
+                c.execute("CREATE INDEX idx_rfp_evaluations_ticket ON rfp_evaluations (ticket_id, section_id)")
             c.commit()
 
     # ── Ticket CRUD ───────────────────────────────────────────────────────
@@ -384,6 +436,105 @@ class SQLiteRFPStore(RFPStore):
                 ).fetchall()
         return [_deserialize_ticket(dict(r)) for r in rows]
 
+    # ── Parte 2: Drafts ─────────────────────────────────────────────────────
+
+    def insert_draft(self, ticket_id: str, draft: "Draft") -> None:
+        with self._lock:
+            self._connection.execute(
+                """INSERT INTO rfp_drafts
+                   (ticket_id, department_id, content, iteration,
+                    section_format, generator_feedback)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (ticket_id, draft.department_id, draft.content,
+                 draft.iteration, draft.section_format,
+                 draft.generator_feedback),
+            )
+            self._connection.commit()
+
+    def get_drafts(self, ticket_id: str) -> List["Draft"]:
+        from .models import Draft as _Draft
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT * FROM rfp_drafts WHERE ticket_id = ? "
+                "ORDER BY department_id, iteration ASC",
+                (ticket_id,),
+            ).fetchall()
+        drafts: List[_Draft] = []
+        for row in rows:
+            r = dict(row)
+            drafts.append(_Draft(
+                department_id=r["department_id"],
+                content=r["content"],
+                iteration=r["iteration"],
+                section_format=r.get("section_format", "markdown"),
+                generator_feedback=r.get("generator_feedback"),
+                created_at=r.get("created_at"),
+            ))
+        return drafts
+
+    # ── Parte 2: Evaluation Results ─────────────────────────────────────────
+
+    def insert_evaluation(self, ticket_id: str, evaluation: "EvaluationResult") -> None:
+        with self._lock:
+            readability = evaluation.readability or {}
+            relevance = evaluation.relevance or {}
+            compliance = evaluation.compliance or {}
+            self._connection.execute(
+                """INSERT INTO rfp_evaluations
+                   (ticket_id, section_id, overall_pass,
+                    readability_pass, readability_score, readability_details,
+                    relevance_pass, relevance_missing_aspects,
+                    compliance_pass, compliance_rule_ids, compliance_violations,
+                    feedback_for_generator)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (ticket_id, evaluation.section_id, int(evaluation.overall_pass),
+                 int(readability.get("pass", False)), readability.get("score", 0.0),
+                 readability.get("details", ""),
+                 int(relevance.get("pass", False)),
+                 json.dumps(relevance.get("missing_aspects", [])),
+                 int(compliance.get("pass", False)),
+                 json.dumps(compliance.get("rule_ids", [])),
+                 json.dumps(compliance.get("violations", [])),
+                 evaluation.feedback_for_generator),
+            )
+            self._connection.commit()
+
+    def get_evaluations(self, ticket_id: str) -> List["EvaluationResult"]:
+        from .models import EvaluationResult as _ER
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT * FROM rfp_evaluations WHERE ticket_id = ? "
+                "ORDER BY evaluated_at ASC",
+                (ticket_id,),
+            ).fetchall()
+        results: List[_ER] = []
+        for row in rows:
+            r = dict(row)
+            missing_aspects = json.loads(r.get("relevance_missing_aspects") or "[]")
+            rule_ids = json.loads(r.get("compliance_rule_ids") or "[]")
+            violations = json.loads(r.get("compliance_violations") or "[]")
+            results.append(_ER(
+                section_id=r["section_id"],
+                readability={
+                    "pass": bool(r.get("readability_pass", 0)),
+                    "score": r.get("readability_score", 0.0),
+                    "details": r.get("readability_details", ""),
+                },
+                relevance={
+                    "pass": bool(r.get("relevance_pass", 0)),
+                    "missing_aspects": missing_aspects,
+                },
+                compliance={
+                    "pass": bool(r.get("compliance_pass", 0)),
+                    "rule_ids": rule_ids,
+                    "violations": violations,
+                },
+                overall_pass=bool(r.get("overall_pass", 0)),
+                feedback_for_generator=r.get("feedback_for_generator", ""),
+                evaluated_at=r.get("evaluated_at"),
+            ))
+        return results
+
     def close(self) -> None:
         self._connection.close()
 
@@ -541,6 +692,89 @@ class SupabaseRFPStore(RFPStore):
             params["status"] = f"eq.{status}"
         result = self._request("GET", "rfp_tickets", params=params)
         return [_deserialize_ticket(r) for r in (result or [])]
+
+    # ── Parte 2: Drafts ─────────────────────────────────────────────────────
+
+    def insert_draft(self, ticket_id: str, draft: "Draft") -> None:
+        data = {
+            "ticket_id": ticket_id,
+            "department_id": draft.department_id,
+            "content": draft.content,
+            "iteration": draft.iteration,
+            "section_format": draft.section_format,
+            "generator_feedback": draft.generator_feedback,
+        }
+        self._request("POST", "rfp_drafts", data)
+
+    def get_drafts(self, ticket_id: str) -> List["Draft"]:
+        from .models import Draft as _Draft
+        result = self._request(
+            "GET", "rfp_drafts",
+            params={"ticket_id": f"eq.{ticket_id}", "order": "department_id,iteration.asc"},
+        )
+        drafts: List[_Draft] = []
+        for r in result or []:
+            drafts.append(_Draft(
+                department_id=r["department_id"],
+                content=r["content"],
+                iteration=r.get("iteration", 0),
+                section_format=r.get("section_format", "markdown"),
+                generator_feedback=r.get("generator_feedback"),
+                created_at=r.get("created_at"),
+            ))
+        return drafts
+
+    # ── Parte 2: Evaluation Results ─────────────────────────────────────────
+
+    def insert_evaluation(self, ticket_id: str, evaluation: "EvaluationResult") -> None:
+        readability = evaluation.readability or {}
+        relevance = evaluation.relevance or {}
+        compliance = evaluation.compliance or {}
+        data = {
+            "ticket_id": ticket_id,
+            "section_id": evaluation.section_id,
+            "overall_pass": evaluation.overall_pass,
+            "readability_pass": readability.get("pass", False),
+            "readability_score": readability.get("score", 0.0),
+            "readability_details": readability.get("details", ""),
+            "relevance_pass": relevance.get("pass", False),
+            "relevance_missing_aspects": relevance.get("missing_aspects", []),
+            "compliance_pass": compliance.get("pass", False),
+            "compliance_rule_ids": compliance.get("rule_ids", []),
+            "compliance_violations": compliance.get("violations", []),
+            "feedback_for_generator": evaluation.feedback_for_generator,
+        }
+        self._request("POST", "rfp_evaluations", data)
+
+    def get_evaluations(self, ticket_id: str) -> List["EvaluationResult"]:
+        from .models import EvaluationResult as _ER
+        result = self._request(
+            "GET", "rfp_evaluations",
+            params={"ticket_id": f"eq.{ticket_id}", "order": "evaluated_at.asc"},
+        )
+        evals: List[_ER] = []
+        for r in result or []:
+            evals.append(_ER(
+                section_id=r["section_id"],
+                readability={
+                    "pass": r.get("readability_pass", False),
+                    "score": r.get("readability_score", 0.0),
+                    "details": r.get("readability_details", ""),
+                },
+                relevance={
+                    "pass": r.get("relevance_pass", False),
+                    "missing_aspects": r.get("relevance_missing_aspects", []),
+                },
+                compliance={
+                    "pass": r.get("compliance_pass", False),
+                    "rule_ids": r.get("compliance_rule_ids", []),
+                    "violations": r.get("compliance_violations", []),
+                },
+                overall_pass=r.get("overall_pass", False),
+                feedback_for_generator=r.get("feedback_for_generator", ""),
+                evaluated_at=r.get("evaluated_at"),
+            ))
+        return evals
 
     def close(self) -> None:
         pass

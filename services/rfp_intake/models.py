@@ -1,8 +1,11 @@
 """
-Modelos para rfp_intake pipeline.
+Modelos para rfp_intake pipeline (Partes 1 y 2).
 
 Estos modelos representan las entidades del pipeline, sin dependencia
 directa de SQLModel/ORM. El DB layer se encarga de la persistencia.
+
+Parte 1: Ticket, RFPMetadata, DepartmentSection, ComplianceFlag, PipelineResult
+Parte 2: Draft, EvaluationResult, EvaluationCriteria, Part2Handoff
 """
 
 import uuid
@@ -11,15 +14,31 @@ from datetime import date, datetime
 from typing import List, Optional
 
 
+# ═══════════════════════════════════════════════════════════════════════════════
+# Parte 1 — Modelos existentes
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
 # ─── Ticket ───────────────────────────────────────────────────────────────────
 
 @dataclass
 class Ticket:
-    """Máquina de estados del pipeline de admisión de RFP."""
+    """Máquina de estados del pipeline de admisión de RFP.
 
-    ticket_id: str
-    rfp_id: str
-    status: str = "analizando"  # analizando | descartado | analisis_completo
+    Estados Parte 1:
+      analizando            → el pipeline está procesando el documento
+      descartado            → el clasificador determinó que no es una RFP válida
+      analisis_completo     → análisis terminado, listo para handoff (Parte 2)
+
+    Estados Parte 2 (se agregan):
+      generando_borrador    → generando borradores por departamento
+      en_evaluacion         → ciclo generador-evaluador en curso
+      needs_human_review    → agotó iteraciones, requiere revisión manual
+      borrador_completo     → todas las secciones aprobaron evaluación
+    """
+    ticket_id: str = ""
+    rfp_id: str = ""
+    status: str = "analizando"
     raw_pdf_path: str = ""
     error_message: Optional[str] = None
     rejection_reason: Optional[str] = None
@@ -139,3 +158,107 @@ class PipelineResult:
                 for cf in self.compliance_flags
             ],
         }
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Parte 2 — Modelos de generación y evaluación
+# ═══════════════════════════════════════════════════════════════════════════════
+
+DEPARTMENTS_PART2 = [
+    "revenue",       # Revenue Cycle — propuesta económica del programa
+    "clinical",      # Clinical Operations — propuesta clínica y staffing
+    "compliance",    # Compliance & Regulatory — cumplimiento normativo
+]
+
+
+@dataclass
+class Draft:
+    """Borrador de propuesta económica generado para un departamento.
+
+    Cada departamento produce su propio borrador basado en el resumen
+    (key_aspects) que la Parte 1 extrajo del PDF original. El generador
+    NO debe re-ingestar el PDF crudo.
+
+    Attributes:
+        department_id:  Identificador del departamento (revenue|clinical|compliance)
+        content:        Texto del borrador generado
+        iteration:      Número de iteración (0-based)
+        section_format: Formato esperado según company-BRIEFING.md
+        generator_feedback: Último feedback recibido del evaluador (si aplica)
+    """
+    department_id: str
+    content: str
+    iteration: int = 0
+    section_format: str = "markdown"
+    generator_feedback: Optional[str] = None
+    created_at: Optional[datetime] = None
+
+
+@dataclass
+class EvaluationCriteria:
+    """Resultados individuales de cada criterio de evaluación."""
+
+    readability: dict = field(default_factory=lambda: {
+        "pass": False,
+        "score": 0.0,
+        "details": "",
+    })
+    relevance: dict = field(default_factory=lambda: {
+        "pass": False,
+        "missing_aspects": [],
+    })
+    compliance: dict = field(default_factory=lambda: {
+        "pass": False,
+        "rule_ids": [],
+        "violations": [],
+    })
+
+
+@dataclass
+class EvaluationResult:
+    """Resultado estructurado de la evaluación de una sección.
+
+    Esta estructura sigue el contrato definido en las especificaciones
+    de la Parte 2 del Hito 9.
+
+    Attributes:
+        section_id:        ID del departamento evaluado
+        readability:       { pass, score, details }
+        relevance:         { pass, missing_aspects[] }
+        compliance:        { pass, rule_ids[], violations[] }
+        overall_pass:      True si todos los criterios pasan
+        feedback_for_generator: Texto concreto y accionable para el generador
+        evaluated_at:      Timestamp de la evaluación
+    """
+    section_id: str
+    readability: dict = field(default_factory=lambda: {
+        "pass": False,
+        "score": 0.0,
+        "details": "",
+    })
+    relevance: dict = field(default_factory=lambda: {
+        "pass": False,
+        "missing_aspects": [],
+    })
+    compliance: dict = field(default_factory=lambda: {
+        "pass": False,
+        "rule_ids": [],
+        "violations": [],
+    })
+    overall_pass: bool = False
+    feedback_for_generator: str = ""
+    evaluated_at: Optional[datetime] = None
+
+
+@dataclass
+class Part2Handoff:
+    """Handoff estructurado de la Parte 2 hacia la Parte 3.
+
+    Contiene el estado final de cada departamento: borrador + evaluación.
+    Si una sección agotó iteraciones, incluye el último borrador y su
+    EvaluationResult, con needs_human_review=True.
+    """
+    ticket_id: str
+    departments: List[dict] = field(default_factory=list)
+    needs_human_review: bool = False
+    completed_at: Optional[datetime] = None

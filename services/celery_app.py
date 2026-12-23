@@ -287,6 +287,76 @@ def run_rfp_intake(self: Task, ticket_id: str) -> Dict[str, Any]:
         raise self.retry(exc=exc, countdown=min(10 * (2 ** self.request.retries), 90))
 
 
+@celery_app.task(
+    bind=True,
+    base=HealthCoreTask,
+    name="run_rfp_intake_part2",
+    max_retries=3,
+    autoretry_for=(Exception,),
+    retry_backoff=True,
+    retry_backoff_max=90,
+    retry_jitter=True,
+)
+def run_rfp_intake_part2(self: Task, ticket_id: str) -> Dict[str, Any]:
+    """Execute the RFP Intake Part 2 (generation & evaluation) as a Celery task.
+
+    Esta tarea se encola desde POST /rfp/tickets/{id}/generate.
+    Consume el handoff de la Parte 1 (key_aspects) sin re-parsear el PDF.
+    """
+    task_id = self.request.id
+    attempt = self.request.retries + 1 if self.request.retries else 1
+    start = time.time()
+
+    LOGGER.info(
+        "task=%s task_id=%s attempt=%d status=started ticket_id=%s",
+        "run_rfp_intake_part2", task_id, attempt, ticket_id,
+    )
+
+    try:
+        from services.rfp_intake.db import create_rfp_store
+        from data.pipelines.rfp_intake.graph_part2 import run_generation_pipeline
+
+        store = create_rfp_store()
+        ticket = store.get_ticket(ticket_id)
+
+        if ticket is None:
+            raise ValueError(f"Ticket {ticket_id} no encontrado")
+
+        handoff = run_generation_pipeline(
+            ticket_id=ticket_id,
+            store=store,
+            update_status=True,
+        )
+
+        final_ticket = store.get_ticket(ticket_id)
+        duration = time.time() - start
+
+        LOGGER.info(
+            "task=%s task_id=%s attempt=%d status=completed ticket_id=%s "
+            "needs_review=%s final_status=%s duration=%.2fs",
+            "run_rfp_intake_part2", task_id, attempt, ticket_id,
+            handoff.needs_human_review,
+            final_ticket.status if final_ticket else "unknown",
+            duration,
+        )
+
+        return {
+            "ticket_id": ticket_id,
+            "status": final_ticket.status if final_ticket else "unknown",
+            "needs_human_review": handoff.needs_human_review,
+            "duration_seconds": duration,
+        }
+
+    except Exception as exc:
+        duration = time.time() - start
+        LOGGER.error(
+            "task=%s task_id=%s attempt=%d status=failure ticket_id=%s "
+            "duration=%.2fs error=%s",
+            "run_rfp_intake_part2", task_id, attempt, ticket_id, duration, exc,
+        )
+        raise self.retry(exc=exc, countdown=min(10 * (2 ** self.request.retries), 90))
+
+
 # ---------------------------------------------------------------------------
 # Signals observability
 # ---------------------------------------------------------------------------

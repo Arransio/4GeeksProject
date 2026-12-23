@@ -1,10 +1,13 @@
-"""FastAPI router for RFP Intake Pipeline (Parte 1 de Hito 9).
+"""FastAPI router for RFP Intake Pipeline (Parte 1 y 2 de Hito 9).
 
 Endpoints:
-  POST   /rfp/upload          — Sube un PDF y lanza el pipeline async
-  GET    /rfp/tickets          — Lista tickets (con filtro opcional por status)
-  GET    /rfp/tickets/{id}     — Obtiene resultado completo del pipeline
-  POST   /rfp/tickets/{id}/reprocess — Re-procesa un ticket descartado
+  POST   /rfp/upload                    — Sube un PDF y lanza el pipeline async
+  GET    /rfp/tickets                    — Lista tickets (con filtro opcional por status)
+  GET    /rfp/tickets/{id}               — Obtiene resultado completo del pipeline
+  POST   /rfp/tickets/{id}/reprocess     — Re-procesa un ticket descartado
+  POST   /rfp/tickets/{id}/generate      — Inicia generación y evaluación (Parte 2)
+  GET    /rfp/tickets/{id}/drafts        — Obtiene borradores generados (Parte 2)
+  GET    /rfp/tickets/{id}/evaluations   — Obtiene evaluaciones (Parte 2)
 """
 
 from __future__ import annotations
@@ -268,6 +271,111 @@ def create_rfp_router(store: Optional[RFPStore] = None) -> APIRouter:
             status="analizando",
             message="Ticket re-procesado. El pipeline está procesando el documento.",
         )
+
+    # ── POST /rfp/tickets/{ticket_id}/generate (Parte 2) ─────────────────────
+
+    @router.post("/tickets/{ticket_id}/generate", response_model=UploadResponse, status_code=202)
+    def generate_proposal(ticket_id: str):
+        """Inicia la generación y evaluación de propuestas (Parte 2).
+
+        Requiere que el ticket esté en estado 'analisis_completo'.
+        Ejecuta el pipeline de generación departamental sincrónicamente
+        (en producción se encola via Celery).
+        """
+        ticket = store.get_ticket(ticket_id)
+        if ticket is None:
+            raise HTTPException(status_code=404, detail="Ticket no encontrado")
+        if ticket.status not in ("analisis_completo", "generando_borrador", "en_evaluacion", "needs_human_review"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Estado inválido para generación: '{ticket.status}'. "
+                       f"Se requiere 'analisis_completo' (Parte 1 completada).",
+            )
+
+        try:
+            from data.pipelines.rfp_intake.graph_part2 import run_generation_pipeline
+
+            handoff = run_generation_pipeline(
+                ticket_id=ticket_id,
+                store=store,
+                update_status=True,
+            )
+
+            LOGGER.info("Parte 2 completada para ticket %s: needs_review=%s, status=%s",
+                        ticket_id, handoff.needs_human_review,
+                        store.get_ticket(ticket_id).status if store.get_ticket(ticket_id) else "unknown")
+
+            return UploadResponse(
+                ticket_id=ticket_id,
+                rfp_id=ticket.rfp_id,
+                status=store.get_ticket(ticket_id).status if store.get_ticket(ticket_id) else "needs_human_review",
+                message="Generación de propuesta completada.",
+            )
+        except Exception as exc:
+            LOGGER.exception("Error en Parte 2 para ticket %s", ticket_id)
+            raise HTTPException(status_code=500, detail=f"Error en generación: {str(exc)}")
+
+    # ── GET /rfp/tickets/{ticket_id}/drafts (Parte 2) ──────────────────────
+
+    class DraftResponse(BaseModel):
+        department_id: str
+        content: str
+        iteration: int
+        section_format: str = "markdown"
+        generator_feedback: Optional[str] = None
+        created_at: Optional[str] = None
+
+    @router.get("/tickets/{ticket_id}/drafts", response_model=List[DraftResponse])
+    def get_drafts(ticket_id: str):
+        """Obtiene los borradores generados para un ticket (Parte 2)."""
+        ticket = store.get_ticket(ticket_id)
+        if ticket is None:
+            raise HTTPException(status_code=404, detail="Ticket no encontrado")
+
+        drafts = store.get_drafts(ticket_id)
+        return [
+            DraftResponse(
+                department_id=d.department_id,
+                content=d.content,
+                iteration=d.iteration,
+                section_format=d.section_format,
+                generator_feedback=d.generator_feedback,
+                created_at=_str(d.created_at),
+            )
+            for d in drafts
+        ]
+
+    # ── GET /rfp/tickets/{ticket_id}/evaluations (Parte 2) ─────────────────
+
+    class EvaluationResponse(BaseModel):
+        section_id: str
+        readability: dict = {}
+        relevance: dict = {}
+        compliance: dict = {}
+        overall_pass: bool = False
+        feedback_for_generator: str = ""
+        evaluated_at: Optional[str] = None
+
+    @router.get("/tickets/{ticket_id}/evaluations", response_model=List[EvaluationResponse])
+    def get_evaluations(ticket_id: str):
+        """Obtiene las evaluaciones de borradores para un ticket (Parte 2)."""
+        ticket = store.get_ticket(ticket_id)
+        if ticket is None:
+            raise HTTPException(status_code=404, detail="Ticket no encontrado")
+
+        evals = store.get_evaluations(ticket_id)
+        return [
+            EvaluationResponse(
+                section_id=e.section_id,
+                readability=e.readability,
+                relevance=e.relevance,
+                compliance=e.compliance,
+                overall_pass=e.overall_pass,
+                feedback_for_generator=e.feedback_for_generator,
+                evaluated_at=_str(e.evaluated_at),
+            )
+            for e in evals
+        ]
 
     return router
 
